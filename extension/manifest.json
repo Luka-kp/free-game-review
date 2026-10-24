@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Free Game Review",
+  "version": "0.1.0",
+  "description": "Open the chess.com game you're viewing in your local Free Game Review app.",
+  "action": {
+    "default_title": "Review this game for free"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["activeTab"]
+}

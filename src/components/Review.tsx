@@ -1,0 +1,491 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Chess, type Move } from 'chess.js';
+import type { DrawShape } from '@lichess-org/chessground/draw';
+import type { Key } from '@lichess-org/chessground/types';
+import { Board } from './Board';
+import { Badge, CoachCard, EvalBar, EvalGraph, MoveList, Summary } from './Panels';
+import { Engine, type EngineLine, type Score } from '../lib/engine';
+import {
+  buildReview,
+  formatScore,
+  positionFens,
+  terminalEval,
+  uciToSan,
+  whiteWinChance,
+  type Classification,
+  type ParsedGame,
+  type PositionEval,
+} from '../lib/review';
+import { boardBadge } from '../lib/icons';
+
+type RetryStatus = 'waiting' | 'checking' | 'correct' | 'wrong' | 'revealed';
+type Mode =
+  | { kind: 'review' }
+  | { kind: 'explore'; basePly: number; ucis: string[] }
+  | { kind: 'retry'; ply: number; status: RetryStatus; tried?: string; note?: string };
+
+const BAD: Classification[] = ['mistake', 'miss', 'blunder'];
+const NO_BEST_ARROW: Classification[] = ['best', 'book', 'forced', 'brilliant', 'great'];
+
+// One engine for live analysis (explore mode and checking retry attempts).
+let liveEngine: Engine | null = null;
+const getLiveEngine = () => (liveEngine ??= new Engine(32));
+
+interface Props {
+  game: ParsedGame;
+  evals: PositionEval[];
+  initialOrientation: 'white' | 'black';
+  onBack: () => void;
+}
+
+const sq = (uci: string) => [uci.slice(0, 2), uci.slice(2, 4)] as [Key, Key];
+const uciOf = (m: Move) => m.from + m.to + (m.promotion ?? '');
+
+function playUci(fen: string, uci: string): Move | null {
+  try {
+    return new Chess(fen).move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+  } catch {
+    return null;
+  }
+}
+
+function fmtClock(clk: string): string {
+  // "0:09:58.4" -> "9:58"
+  const [h, m, s] = clk.split(':');
+  const secs = s.split('.')[0];
+  return Number(h) > 0 ? `${Number(h)}:${m}:${secs}` : `${Number(m)}:${secs}`;
+}
+
+export function Review({ game, evals, initialOrientation, onBack }: Props) {
+  const review = useMemo(() => buildReview(game, evals), [game, evals]);
+  const fens = useMemo(() => positionFens(game), [game]);
+  const n = game.moves.length;
+
+  const [ply, setPly] = useState(0);
+  const [orientation, setOrientation] = useState(initialOrientation);
+  const [mode, setMode] = useState<Mode>({ kind: 'review' });
+  const [tab, setTab] = useState<'summary' | 'moves'>('summary');
+  const [showEngine, setShowEngine] = useState(false);
+  const [live, setLive] = useState<{ fen: string; lines: EngineLine[]; score?: Score } | null>(null);
+
+  // --- Position currently on the board -------------------------------------
+  const explore = useMemo(() => {
+    if (mode.kind !== 'explore') return null;
+    const moves: Move[] = [];
+    let fen = fens[mode.basePly];
+    for (const u of mode.ucis) {
+      const m = playUci(fen, u);
+      if (!m) break;
+      moves.push(m);
+      fen = m.after;
+    }
+    return { fen, moves };
+  }, [mode, fens]);
+
+  const retryMove = mode.kind === 'retry' ? review.moves[mode.ply - 1] : undefined;
+  const retryTried = mode.kind === 'retry' && mode.tried ? playUci(retryMove!.move.before, mode.tried) : null;
+
+  let fen: string;
+  let lastMove: [string, string] | undefined;
+  if (explore) {
+    fen = explore.fen;
+    const lm = explore.moves.at(-1) ?? game.moves[mode.kind === 'explore' ? mode.basePly - 1 : -1];
+    lastMove = lm && [lm.from, lm.to];
+  } else if (retryMove) {
+    fen = retryTried?.after ?? retryMove.move.before;
+    const lm = retryTried ?? game.moves[retryMove.ply - 2];
+    lastMove = lm && [lm.from, lm.to];
+  } else {
+    fen = fens[ply];
+    const lm = game.moves[ply - 1];
+    lastMove = lm && [lm.from, lm.to];
+  }
+
+  // --- Live engine for explore mode ------------------------------------------
+  useEffect(() => {
+    if (mode.kind !== 'explore') {
+      setLive(null);
+      return;
+    }
+    const t = terminalEval(fen);
+    if (t) {
+      setLive({ fen, lines: [], score: t.score });
+      return;
+    }
+    const engine = getLiveEngine();
+    engine.cancelAll();
+    setLive({ fen, lines: [] });
+    void engine.analyze(fen, { depth: 22, multiPv: 3 }, (lines) => setLive({ fen, lines, score: lines[0]?.score }));
+    return () => engine.cancelAll();
+  }, [mode.kind, fen]);
+
+  // --- Navigation ------------------------------------------------------------
+  const go = useCallback(
+    (p: number) => {
+      setMode({ kind: 'review' });
+      setPly(Math.max(0, Math.min(n, p)));
+    },
+    [n],
+  );
+
+  const nextBad = useCallback(
+    (from: number, color = orientation[0] as 'w' | 'b') =>
+      review.moves.find((m) => m.ply > from && m.move.color === color && BAD.includes(m.classification)),
+    [review, orientation],
+  );
+
+  const jumpTo = (c: Classification, color: 'w' | 'b') => {
+    const list = review.moves.filter((m) => m.classification === c && m.move.color === color);
+    const next = list.find((m) => m.ply > ply) ?? list[0];
+    if (next) {
+      go(next.ply);
+      setTab('moves');
+    }
+  };
+
+  const startRetry = (p: number) => {
+    setTab('moves');
+    setPly(p);
+    setMode({ kind: 'retry', ply: p, status: 'waiting' });
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
+      if (e.key === 'ArrowLeft') {
+        if (mode.kind === 'explore') {
+          setMode(mode.ucis.length > 1 ? { ...mode, ucis: mode.ucis.slice(0, -1) } : { kind: 'review' });
+        } else go(ply - 1);
+      } else if (e.key === 'ArrowRight') go(mode.kind === 'review' ? ply + 1 : ply);
+      else if (e.key === 'Home') go(0);
+      else if (e.key === 'End') go(n);
+      else if (e.key === 'Escape') go(ply);
+      else if (e.key === 'f') setOrientation((o) => (o === 'white' ? 'black' : 'white'));
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, ply, n, go]);
+
+  // --- Moves made on the board -------------------------------------------------
+  const onBoardMove = (uci: string) => {
+    if (mode.kind === 'review') {
+      if (ply < n && uci === uciOf(game.moves[ply])) setPly(ply + 1);
+      else setMode({ kind: 'explore', basePly: ply, ucis: [uci] });
+      setTab('moves');
+    } else if (mode.kind === 'explore') {
+      setMode({ ...mode, ucis: [...mode.ucis, uci] });
+    } else if (mode.kind === 'retry' && retryMove) {
+      checkRetry(mode.ply, uci);
+    }
+  };
+
+  const checkRetry = (retryPly: number, uci: string) => {
+    const target = review.moves[retryPly - 1];
+    const after = playUci(target.move.before, uci);
+    if (!after) return;
+    const finish = (correct: boolean, note?: string) => {
+      setMode((m) => (m.kind === 'retry' && m.tried === uci ? { ...m, status: correct ? 'correct' : 'wrong', note } : m));
+      if (!correct) {
+        setTimeout(() => {
+          setMode((m) =>
+            m.kind === 'retry' && m.tried === uci && m.status === 'wrong'
+              ? { ...m, status: 'waiting', tried: undefined }
+              : m,
+          );
+        }, 900);
+      }
+    };
+    setMode({ kind: 'retry', ply: retryPly, status: 'checking', tried: uci });
+    if (uci === target.best?.uci) return finish(true);
+    if (uci === uciOf(target.move)) return finish(false, `${after.san} is the move you played — find something better.`);
+    // Any other move: ask the engine whether it is (almost) as good as the best one.
+    const term = terminalEval(after.after);
+    const judge = (score: Score) => {
+      const w = whiteWinChance(score);
+      const winMover = target.move.color === 'w' ? w : 1 - w;
+      const ok = target.winBefore - winMover < 0.03;
+      finish(ok, ok ? undefined : `${after.san} isn’t it — try again.`);
+    };
+    if (term) return judge(term.score);
+    const engine = getLiveEngine();
+    engine.cancelAll();
+    void engine.analyze(after.after, { depth: 14, multiPv: 1 }).then((lines) => lines?.[0] && judge(lines[0].score));
+  };
+
+  // --- Board decorations ---------------------------------------------------------
+  const shapes = useMemo<DrawShape[]>(() => {
+    const s: DrawShape[] = [];
+    const arrow = (uci: string, brush: string) => {
+      const [orig, dest] = sq(uci);
+      s.push({ orig, dest, brush });
+    };
+    if (mode.kind === 'review' && ply > 0) {
+      const m = review.moves[ply - 1];
+      if (m.best && !NO_BEST_ARROW.includes(m.classification)) arrow(m.best.uci, 'green');
+      s.push({ orig: m.move.to as Key, customSvg: { html: boardBadge(m.classification) } });
+    }
+    if (mode.kind === 'review' && showEngine && evals[ply]?.lines[0]) arrow(evals[ply].lines[0].move, 'blue');
+    if (mode.kind === 'explore' && live?.fen === fen && live.lines[0]) arrow(live.lines[0].move, 'blue');
+    if (mode.kind === 'retry' && retryMove?.best) {
+      if (mode.status === 'revealed') arrow(retryMove.best.uci, 'green');
+      if (mode.status === 'correct' && mode.tried) {
+        s.push({ orig: mode.tried.slice(2, 4) as Key, customSvg: { html: boardBadge('best') } });
+      }
+    }
+    return s;
+  }, [mode, ply, review, showEngine, evals, live, fen, retryMove]);
+
+  const boardScore: Score | undefined =
+    mode.kind === 'explore' ? live?.score : mode.kind === 'retry' ? evals[retryMove!.ply - 1].score : evals[ply].score;
+
+  // --- Players ---------------------------------------------------------------
+  const h = game.headers;
+  const player = (color: 'w' | 'b') => {
+    const name = (color === 'w' ? h.White : h.Black) || (color === 'w' ? 'White' : 'Black');
+    const elo = color === 'w' ? h.WhiteElo : h.BlackElo;
+    const shownPly = mode.kind === 'retry' ? mode.ply - 1 : mode.kind === 'explore' ? mode.basePly : ply;
+    let clock: string | undefined;
+    for (let i = shownPly; i >= 1; i--) {
+      if (game.moves[i - 1].color === color && game.clocks[i - 1]) {
+        clock = fmtClock(game.clocks[i - 1]!);
+        break;
+      }
+    }
+    const turn = new Chess(fen).turn() === color;
+    return (
+      <div className="player">
+        <span className={`player-color ${color}`} />
+        <span className="player-name">{name}</span>
+        {elo && <span className="player-elo">({elo})</span>}
+        {clock && <span className={`player-clock ${turn ? 'running' : ''}`}>{clock}</span>}
+      </div>
+    );
+  };
+  const topColor = orientation === 'white' ? 'b' : 'w';
+  const opening = review.opening?.replace(/^[A-E]\d\d /, '') ?? openingFromHeaders(h);
+
+  return (
+    <div className="review">
+      <div className="board-col">
+        {player(topColor)}
+        <div className="board-row">
+          <EvalBar score={boardScore} orientation={orientation} />
+          <div className="board-wrap">
+            <Board
+              fen={fen}
+              orientation={orientation}
+              lastMove={lastMove}
+              shapes={shapes}
+              movable={mode.kind !== 'retry' || mode.status === 'waiting'}
+              onMove={onBoardMove}
+            />
+          </div>
+        </div>
+        {player(topColor === 'w' ? 'b' : 'w')}
+      </div>
+
+      <aside className="panel">
+        <div className="panel-head">
+          <button className="link" onClick={onBack}>
+            ← Games
+          </button>
+          <div className="panel-title">
+            <div>
+              {h.White} vs {h.Black} <span className="muted">{h.Result}</span>
+            </div>
+            {opening && <div className="muted small">{opening}</div>}
+          </div>
+        </div>
+
+        <div className="tabs">
+          <button className={tab === 'summary' ? 'on' : ''} onClick={() => setTab('summary')}>
+            Report
+          </button>
+          <button className={tab === 'moves' ? 'on' : ''} onClick={() => setTab('moves')}>
+            Moves
+          </button>
+        </div>
+
+        <div className={`panel-body ${tab}`}>
+          {tab === 'summary' && (
+            <>
+              <Summary review={review} white={h.White || 'White'} black={h.Black || 'Black'} onJump={jumpTo} />
+              <div className="summary-actions">
+                <button
+                  className="primary"
+                  onClick={() => {
+                    setTab('moves');
+                    if (ply === 0) go(1);
+                  }}
+                >
+                  Start review
+                </button>
+                {nextBad(0) && (
+                  <button onClick={() => startRetry(nextBad(0)!.ply)}>
+                    Retry {orientation === 'white' ? 'White' : 'Black'}’s mistakes
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'moves' && (
+            <>
+              {mode.kind === 'review' && (
+                <>
+                  <CoachCard m={review.moves[ply - 1]} opening={opening} />
+                  <div className="coach-actions">
+                    {ply > 0 && BAD.includes(review.moves[ply - 1].classification) && (
+                      <button onClick={() => startRetry(ply)}>↻ Retry</button>
+                    )}
+                    {nextBad(ply) && <button onClick={() => go(nextBad(ply)!.ply)}>Next mistake ›</button>}
+                    <label className="toggle">
+                      <input type="checkbox" checked={showEngine} onChange={(e) => setShowEngine(e.target.checked)} />
+                      Engine arrow
+                    </label>
+                  </div>
+                </>
+              )}
+              {mode.kind === 'explore' && (
+                <ExplorePanel
+                  live={live}
+                  fen={fen}
+                  line={explore!.moves.map((m) => m.san)}
+                  onExit={() => go(mode.basePly)}
+                />
+              )}
+              {mode.kind === 'retry' && retryMove && (
+                <RetryPanel
+                  status={mode.status}
+                  note={mode.note}
+                  san={retryMove.move.san}
+                  classification={retryMove.classification}
+                  color={retryMove.move.color}
+                  bestSan={retryMove.best?.san}
+                  onReveal={() => setMode({ ...mode, status: 'revealed', tried: undefined })}
+                  onNext={() => {
+                    const nb = nextBad(mode.ply, retryMove.move.color);
+                    if (nb) startRetry(nb.ply);
+                    else go(mode.ply);
+                  }}
+                  hasNext={!!nextBad(mode.ply, retryMove.move.color)}
+                  onExit={() => go(mode.ply)}
+                />
+              )}
+              <MoveList moves={review.moves} ply={mode.kind === 'review' ? ply : -1} onSelect={go} />
+            </>
+          )}
+        </div>
+
+        <EvalGraph review={review} ply={ply} onSelect={go} />
+        <div className="nav">
+          <button onClick={() => go(0)} title="Start (Home)">
+            ⏮
+          </button>
+          <button onClick={() => go(ply - 1)} title="Previous (←)">
+            ◀
+          </button>
+          <button onClick={() => go(mode.kind === 'review' ? ply + 1 : ply)} title="Next (→)">
+            ▶
+          </button>
+          <button onClick={() => go(n)} title="End (End)">
+            ⏭
+          </button>
+          <button onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} title="Flip board (f)">
+            ⇅
+          </button>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function openingFromHeaders(h: Record<string, string>): string | undefined {
+  // chess.com PGNs carry e.g. [ECOUrl "https://www.chess.com/openings/Italian-Game-Two-Knights"]
+  const slug = h.ECOUrl?.split('/openings/')[1];
+  return slug ? decodeURIComponent(slug).replace(/-/g, ' ') : h.Opening;
+}
+
+function ExplorePanel({
+  live,
+  fen,
+  line,
+  onExit,
+}: {
+  live: { fen: string; lines: EngineLine[]; score?: Score } | null;
+  fen: string;
+  line: string[];
+  onExit: () => void;
+}) {
+  const lines = live?.fen === fen ? live.lines : [];
+  return (
+    <div className="coach explore">
+      <div className="coach-title">
+        <span>Exploring</span>
+        <span className="coach-eval">{live?.score ? formatScore(live.score) : '…'}</span>
+      </div>
+      <div className="coach-line">{line.join(' ')}</div>
+      <div className="engine-lines">
+        {lines.length === 0 && live?.score === undefined && <div className="muted small">Thinking…</div>}
+        {lines.map((l, i) => (
+          <div key={i} className="engine-line">
+            <span className={`pill ${l.score.cp >= 0 ? 'pos' : 'neg'}`}>{formatScore(l.score)}</span>
+            <span>{uciToSan(fen, l.pv, 8).join(' ')}</span>
+            <span className="muted small">d{l.depth}</span>
+          </div>
+        ))}
+      </div>
+      <div className="coach-actions">
+        <button onClick={onExit}>← Back to game</button>
+        <span className="muted small">← undoes a move · Esc exits</span>
+      </div>
+    </div>
+  );
+}
+
+function RetryPanel(p: {
+  status: RetryStatus;
+  note?: string;
+  san: string;
+  classification: Classification;
+  color: 'w' | 'b';
+  bestSan?: string;
+  hasNext: boolean;
+  onReveal: () => void;
+  onNext: () => void;
+  onExit: () => void;
+}) {
+  const side = p.color === 'w' ? 'White' : 'Black';
+  return (
+    <div className={`coach retry ${p.status}`}>
+      <div className="coach-title">
+        <Badge c={p.classification} size={22} />
+        <span>
+          Retry: <b>{p.san}</b> was a {p.classification}
+        </span>
+      </div>
+      <div className="coach-text">
+        {p.status === 'waiting' && (p.note ?? `Find a better move for ${side}.`)}
+        {p.status === 'checking' && 'Checking…'}
+        {p.status === 'wrong' && (p.note ?? 'Not quite — try again.')}
+        {p.status === 'correct' && '✅ Correct! That’s the move.'}
+        {p.status === 'revealed' && (
+          <>
+            The best move was <b>{p.bestSan}</b>.
+          </>
+        )}
+      </div>
+      <div className="coach-actions">
+        {(p.status === 'waiting' || p.status === 'wrong') && <button onClick={p.onReveal}>Show solution</button>}
+        {(p.status === 'correct' || p.status === 'revealed') && p.hasNext && (
+          <button className="primary" onClick={p.onNext}>
+            Next mistake ›
+          </button>
+        )}
+        <button onClick={p.onExit}>Back to review</button>
+      </div>
+    </div>
+  );
+}
