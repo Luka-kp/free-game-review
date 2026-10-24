@@ -155,21 +155,33 @@ function captureRisks(fen: string): Map<string, number> {
   return risks;
 }
 
+/** What the opponent could already capture before `move`: the same position with
+ *  the opponent to move. Null when the mover was in check (it can't be flipped). */
+function risksBefore(move: Move): Map<string, number> | null {
+  if (new Chess(move.before).inCheck()) return null;
+  const f = move.before.split(' ');
+  f[1] = f[1] === 'w' ? 'b' : 'w';
+  f[3] = '-';
+  return captureRisks(f.join(' '));
+}
+
 /** Material a move newly offers the opponent: pieces it puts (or leaves)
  *  en prise that weren't already capturable before it was played. */
 function materialOffered(move: Move): number {
   const after = captureRisks(move.after);
-  // The pre-move position with the opponent to move shows what was already hanging.
-  const f = move.before.split(' ');
-  f[1] = f[1] === 'w' ? 'b' : 'w';
-  f[3] = '-';
-  const before = new Chess(move.before).inCheck() ? new Map<string, number>() : captureRisks(f.join(' '));
+  const before = risksBefore(move);
   let worst = 0;
   for (const [square, net] of after) {
-    const old = square === move.to ? 0 : (before.get(square) ?? 0);
+    // Out of check we can't tell what was already hanging, so only the moved piece counts.
+    const old = square === move.to ? 0 : before ? (before.get(square) ?? 0) : Infinity;
     if (net > old) worst = Math.max(worst, net);
   }
   return worst;
+}
+
+/** The moved piece was under attack, and this move just takes it to safety. */
+function isEscape(move: Move): boolean {
+  return (risksBefore(move)?.get(move.from) ?? 0) >= 1;
 }
 
 /** Value of what a move captured. A pawn one step from promoting counts as a rook. */
@@ -259,8 +271,8 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
     }
 
     // Great: the only good move — every alternative would be a blunder and would
-    // no longer leave you clearly winning. Captures, check evasions and mates
-    // are usually obvious, so they don't count.
+    // no longer leave you clearly winning. Obvious moves don't count: captures,
+    // check evasions, mates, promotions, and moving an attacked piece to safety.
     if (
       r.classification === 'best' &&
       secondWin !== undefined &&
@@ -268,20 +280,25 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
       secondWin < 0.7 &&
       !r.move.san.includes('#') &&
       !r.move.captured &&
-      !new Chess(r.move.before).inCheck()
+      !r.move.isPromotion() &&
+      !new Chess(r.move.before).inCheck() &&
+      !isEscape(r.move)
     ) {
       r.classification = 'great';
       return;
     }
 
-    // Miss: the opponent just erred and you didn't punish it, but you also
-    // didn't end up worse than before their mistake.
+    // Miss: the opponent's mistake handed you a winning position and you let it
+    // go — without ending up losing, or worse than before their mistake
+    // (those are plain mistakes/blunders).
     const prev = moves[i - 1];
     if (
       prev &&
       r.loss >= 0.1 &&
       prev.loss >= 0.1 &&
       prev.classification !== 'book' &&
+      r.winBefore >= 0.7 &&
+      r.winAfter >= 0.3 &&
       r.winAfter >= moverWin(i - 1, r.move.color) - 0.02
     ) {
       r.classification = 'miss';

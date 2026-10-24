@@ -61,9 +61,10 @@ The special ones are heuristics, so they won't match chess.com exactly:
   (pieces that were already hanging don't count), keeps you at least equal, beats the quiet
   alternative, and wasn't needed just to stay completely winning.
 - **Great** — the only good move: every alternative would have been a blunder (≥ 20% worse)
-  and wouldn't leave you clearly winning. Captures, check escapes and mates don't count.
-- **Miss** — your opponent just made a mistake and you didn't punish it, but you also didn't
-  end up worse than before their mistake.
+  and wouldn't leave you clearly winning. Obvious moves don't count: captures, check escapes,
+  mates, promotions, and moving an attacked piece to safety.
+- **Miss** — your opponent's mistake handed you a winning position and you let it go, without
+  ending up losing (or worse than before their mistake) — those count as mistakes/blunders.
 
 Accuracy is the average per-move accuracy, using lichess's curve with a steeper constant
 fitted against chess.com's own accuracy numbers on a sample of games: most land within
