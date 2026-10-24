@@ -38,8 +38,8 @@ click it and the game opens straight in this app.
 - **Eval bar and eval graph** (click the graph to jump).
 - **Explore**: drag any piece to try your own idea; the engine shows its top 3 lines live.
 - **Retry mistakes**: replay the positions where you went wrong and find the better move.
-- **Move sounds** for moves, captures, castling, checks, promotions and checkmate
-  (synthesised in the browser; 🔊 button to mute).
+- **Move sounds** recorded on a real wooden board for moves, captures, castling and checks,
+  plus chimes for promotion, checkmate and Retry. Volume slider and mute next to the move buttons.
 - Analysed games are cached, so reopening a review is instant.
 
 Keyboard: ← / → step through moves, Home / End, `f` flips the board, Esc leaves explore/retry.
@@ -78,5 +78,13 @@ src/lib/review.ts     classification, accuracy, PGN parsing
 src/lib/chesscom.ts   chess.com public API
 src/components/       board (chessground), review screen, panels, game list
 ```
+
+## Credits
+
+- Engine: [Stockfish](https://stockfishchess.org/) via [stockfish.js](https://github.com/nmrugg/stockfish.js) (GPLv3)
+- Board: [chessground](https://github.com/lichess-org/chessground), rules: [chess.js](https://github.com/jhlywa/chess.js)
+- Openings: [lichess chess-openings](https://github.com/lichess-org/chess-openings) (CC0)
+- Sounds in `public/sounds`: [Chess Puzzle Blitz SFX](https://freesound.org/people/el_boss/packs/30764/)
+  by el_boss on Freesound (CC0)
 
 Only use this on finished games — using an engine during a live game is against chess.com's fair-play rules.

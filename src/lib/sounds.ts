@@ -1,51 +1,92 @@
-// Board sounds, synthesised with the Web Audio API (no audio files):
-// a short wooden "tock" for a move, a sharper double knock for a capture, etc.
+// Board sounds: real recordings of pieces on a wooden board ("Chess Puzzle Blitz SFX"
+// by el_boss on Freesound, CC0) plus a few synthesised chimes for notifications.
 import type { Move } from 'chess.js';
 import { load, save } from './storage';
 
-export type SoundName = 'move' | 'capture' | 'castle' | 'check' | 'promote' | 'end' | 'correct' | 'wrong';
+export type SoundName =
+  | 'move'
+  | 'capture'
+  | 'castle'
+  | 'check'
+  | 'promote'
+  | 'end'
+  | 'start'
+  | 'correct'
+  | 'wrong';
+
+type Sample = 'move' | 'capture' | 'castle' | 'start';
+
+// Per-recording level and lead-in silence, measured from the files, so every
+// sound starts instantly and they sit at similar loudness.
+const SAMPLES: Record<Sample, { gain: number; offset: number }> = {
+  move: { gain: 2.5, offset: 0.006 },
+  capture: { gain: 0.9, offset: 0.009 },
+  castle: { gain: 3, offset: 0.015 },
+  start: { gain: 1.1, offset: 0.035 },
+};
 
 let ctx: AudioContext | null = null;
-let master: AudioNode | null = null;
+let volumeNode: GainNode | null = null;
+const buffers: Partial<Record<Sample, AudioBuffer>> = {};
+let loading: Promise<void> | null = null;
 let enabled = load('fgr:sound', true);
+let volume = load('fgr:volume', 0.8);
 
 export const soundEnabled = () => enabled;
+export const soundVolume = () => volume;
 
 export function setSoundEnabled(on: boolean) {
   enabled = on;
   save('fgr:sound', on);
 }
 
-/** A piece set down on the board: a filtered noise click over a short, low body thump. */
-function tock(c: BaseAudioContext, out: AudioNode, at: number, pitch = 1, bright = 1, gain = 1) {
-  const n = Math.ceil(c.sampleRate * 0.03);
-  const buf = c.createBuffer(1, n, c.sampleRate);
-  const data = buf.getChannelData(0);
-  for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 6;
-  const noise = c.createBufferSource();
-  noise.buffer = buf;
-  const band = c.createBiquadFilter();
-  band.type = 'bandpass';
-  band.frequency.value = 1700 * bright * pitch;
-  band.Q.value = 1.2;
-  const clickGain = c.createGain();
-  clickGain.gain.value = 0.9 * gain;
-  noise.connect(band).connect(clickGain).connect(out);
-  noise.start(at);
-
-  const body = c.createOscillator();
-  body.frequency.setValueAtTime(260 * pitch, at);
-  body.frequency.exponentialRampToValueAtTime(150 * pitch, at + 0.09);
-  const env = c.createGain();
-  env.gain.setValueAtTime(0.0001, at);
-  env.gain.exponentialRampToValueAtTime(0.5 * gain, at + 0.003);
-  env.gain.exponentialRampToValueAtTime(0.0001, at + 0.11);
-  body.connect(env).connect(out);
-  body.start(at);
-  body.stop(at + 0.12);
+/** 0..1 */
+export function setSoundVolume(v: number) {
+  volume = v;
+  save('fgr:volume', v);
+  if (volumeNode) volumeNode.gain.value = v;
 }
 
-function tone(c: BaseAudioContext, out: AudioNode, at: number, freq: number, dur: number, gain = 0.15, type: OscillatorType = 'sine') {
+function audio(): AudioContext {
+  if (!ctx) {
+    ctx = new AudioContext();
+    volumeNode = ctx.createGain();
+    volumeNode.gain.value = volume;
+    volumeNode.connect(ctx.destination);
+  }
+  return ctx;
+}
+
+/** Fetch and decode the recordings. Safe to call repeatedly. */
+export function preloadSounds(): Promise<void> {
+  loading ??= (async () => {
+    const c = audio();
+    await Promise.all(
+      (Object.keys(SAMPLES) as Sample[]).map(async (name) => {
+        const res = await fetch(`${import.meta.env.BASE_URL}sounds/${name}.mp3`);
+        buffers[name] = await c.decodeAudioData(await res.arrayBuffer());
+      }),
+    );
+  })().catch(() => {
+    loading = null; // try again next time
+  });
+  return loading;
+}
+
+function sample(c: AudioContext, name: Sample, at: number, rate = 1, gain = 1) {
+  const buffer = buffers[name];
+  if (!buffer) return;
+  const src = c.createBufferSource();
+  src.buffer = buffer;
+  // A touch of random pitch so repeated moves don't sound mechanical.
+  src.playbackRate.value = rate * (0.97 + Math.random() * 0.06);
+  const g = c.createGain();
+  g.gain.value = SAMPLES[name].gain * gain;
+  src.connect(g).connect(volumeNode!);
+  src.start(at, SAMPLES[name].offset);
+}
+
+function tone(c: AudioContext, at: number, freq: number, dur: number, gain = 0.15, type: OscillatorType = 'sine') {
   const osc = c.createOscillator();
   osc.type = type;
   osc.frequency.value = freq;
@@ -53,55 +94,46 @@ function tone(c: BaseAudioContext, out: AudioNode, at: number, freq: number, dur
   env.gain.setValueAtTime(0.0001, at);
   env.gain.exponentialRampToValueAtTime(gain, at + 0.01);
   env.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-  osc.connect(env).connect(out);
+  osc.connect(env).connect(volumeNode!);
   osc.start(at);
   osc.stop(at + dur + 0.02);
 }
 
-/** Schedule a sound on any audio context (offline contexts too, for testing). */
-export function renderSound(c: BaseAudioContext, out: AudioNode, name: SoundName, at: number, pitch = 1) {
+function schedule(c: AudioContext, name: SoundName, at: number, rate: number) {
   switch (name) {
     case 'move':
-      return tock(c, out, at, pitch);
     case 'capture':
-      tock(c, out, at, pitch * 1.15, 1.6, 1.15);
-      return tock(c, out, at + 0.035, pitch * 1.3, 1.8, 0.5);
     case 'castle':
-      tock(c, out, at, pitch);
-      return tock(c, out, at + 0.12, pitch * 1.05);
+    case 'start':
+      return sample(c, name, at, rate);
     case 'check':
-      tock(c, out, at, pitch, 1.3);
-      return tone(c, out, at + 0.01, 1180, 0.16, 0.12, 'triangle');
+      // A brighter, sharper clack than a normal move.
+      return sample(c, 'capture', at, rate * 1.12);
     case 'promote':
-      tock(c, out, at, pitch);
-      tone(c, out, at + 0.05, 660, 0.18, 0.14);
-      return tone(c, out, at + 0.13, 990, 0.3, 0.14);
+      sample(c, 'move', at, rate);
+      tone(c, at + 0.06, 660, 0.18, 0.12);
+      return tone(c, at + 0.14, 990, 0.3, 0.12);
     case 'end':
-      tone(c, out, at, 523, 0.6, 0.12);
-      tone(c, out, at + 0.08, 659, 0.6, 0.1);
-      return tone(c, out, at + 0.16, 784, 0.8, 0.1);
+      tone(c, at, 523, 0.6, 0.1);
+      tone(c, at + 0.08, 659, 0.6, 0.08);
+      return tone(c, at + 0.16, 784, 0.8, 0.08);
     case 'correct':
-      tone(c, out, at, 880, 0.18);
-      return tone(c, out, at + 0.09, 1320, 0.32);
+      tone(c, at, 880, 0.18);
+      return tone(c, at + 0.09, 1320, 0.32);
     case 'wrong':
-      tone(c, out, at, 220, 0.22, 0.18, 'triangle');
-      return tone(c, out, at + 0.1, 180, 0.28, 0.15, 'triangle');
+      tone(c, at, 220, 0.22, 0.18, 'triangle');
+      return tone(c, at + 0.1, 180, 0.28, 0.15, 'triangle');
   }
 }
 
-export function play(name: SoundName, delay = 0, pitch = 1) {
-  if (!enabled) return;
+export function play(name: SoundName, delay = 0, rate = 1) {
+  if (!enabled || volume === 0) return;
   try {
-    if (!ctx) {
-      ctx = new AudioContext();
-      // Single sounds peak around 0.5–0.85; leave headroom for quick overlapping moves.
-      const volume = ctx.createGain();
-      volume.gain.value = 0.8;
-      volume.connect(ctx.destination);
-      master = volume;
-    }
-    if (ctx.state === 'suspended') void ctx.resume();
-    renderSound(ctx, master!, name, ctx.currentTime + 0.005 + delay, pitch);
+    const c = audio();
+    if (c.state === 'suspended') void c.resume();
+    const go = () => schedule(c, name, c.currentTime + delay, rate);
+    if (buffers.move) go();
+    else void preloadSounds().then(go);
   } catch {
     // Audio unavailable: sounds are optional.
   }
@@ -110,11 +142,11 @@ export function play(name: SoundName, delay = 0, pitch = 1) {
 /** The sound for a move, like chess.com: check beats promotion beats castling beats capture. */
 export function playMove(move?: Move) {
   if (!move) return play('move');
-  const pitch = move.color === 'w' ? 1 : 0.92; // the two sides sound slightly different
-  if (move.san.includes('+') || move.san.includes('#')) play('check', 0, pitch);
-  else if (move.isPromotion()) play('promote', 0, pitch);
-  else if (move.isKingsideCastle() || move.isQueensideCastle()) play('castle', 0, pitch);
-  else if (move.isCapture()) play('capture', 0, pitch);
-  else play('move', 0, pitch);
-  if (move.san.includes('#')) play('end', 0.2);
+  const rate = move.color === 'w' ? 1 : 0.94; // the two sides sound slightly different
+  if (move.san.includes('+') || move.san.includes('#')) play('check', 0, rate);
+  else if (move.isPromotion()) play('promote', 0, rate);
+  else if (move.isKingsideCastle() || move.isQueensideCastle()) play('castle', 0, rate);
+  else if (move.isCapture()) play('capture', 0, rate);
+  else play('move', 0, rate);
+  if (move.san.includes('#')) play('end', 0.25);
 }

@@ -17,7 +17,7 @@ import {
   type PositionEval,
 } from '../lib/review';
 import { boardBadge } from '../lib/icons';
-import { play, playMove, setSoundEnabled, soundEnabled } from '../lib/sounds';
+import { play, playMove, setSoundEnabled, setSoundVolume, soundEnabled, soundVolume } from '../lib/sounds';
 
 type RetryStatus = 'waiting' | 'checking' | 'correct' | 'wrong' | 'revealed';
 type Mode =
@@ -100,8 +100,13 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   }
   const lastMove: [string, string] | undefined = shownMove && [shownMove.from, shownMove.to];
 
-  // --- Sounds: play the move's sound whenever the board changes ---------------
-  const [sound, setSound] = useState(soundEnabled);
+  // --- Sounds: a "board set up" sound on open, then each move's sound ----------
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current) return; // StrictMode runs effects twice in dev
+    opened.current = true;
+    play('start');
+  }, []);
   const prevFen = useRef(fen);
   useEffect(() => {
     if (prevFen.current !== fen) playMove(shownMove);
@@ -405,17 +410,49 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
           <button onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} title="Flip board (f)">
             ⇅
           </button>
-          <button
-            onClick={() => {
-              setSoundEnabled(!sound);
-              setSound(!sound);
-            }}
-            title={sound ? 'Mute move sounds' : 'Turn move sounds on'}
-          >
-            {sound ? '🔊' : '🔇'}
-          </button>
+          <SoundControl />
         </div>
       </aside>
+    </div>
+  );
+}
+
+function SoundControl() {
+  const [on, setOn] = useState(soundEnabled);
+  const [vol, setVol] = useState(soundVolume);
+  const level = on ? vol : 0;
+  const icon = level === 0 ? '🔇' : level < 0.35 ? '🔈' : level < 0.7 ? '🔉' : '🔊';
+  const toggle = () => {
+    setSoundEnabled(!on);
+    setOn(!on);
+    if (!on) play('move');
+  };
+  const change = (v: number) => {
+    setVol(v);
+    setSoundVolume(v);
+    if (!on && v > 0) {
+      setSoundEnabled(true);
+      setOn(true);
+    }
+  };
+  return (
+    <div className="sound">
+      <button onClick={toggle} title={on ? 'Mute move sounds' : 'Turn move sounds on'}>
+        {icon}
+      </button>
+      <input
+        type="range"
+        min={0}
+        max={1}
+        step={0.05}
+        value={level}
+        title={`Volume ${Math.round(level * 100)}%`}
+        aria-label="Move sound volume"
+        onChange={(e) => change(Number(e.target.value))}
+        // Let the user hear the new level when they let go.
+        onPointerUp={() => play('move')}
+        onKeyUp={() => play('move')}
+      />
     </div>
   );
 }

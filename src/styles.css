@@ -700,7 +700,7 @@ cg-board square.last-move {
 
 .nav {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(5, 1fr) 1.9fr;
   gap: 6px;
   padding: 10px 12px 12px;
   flex: none;
@@ -708,6 +708,24 @@ cg-board square.last-move {
 .nav button {
   font-size: 16px;
   padding: 6px 0;
+}
+.sound {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.sound button {
+  flex: none;
+  width: 34px;
+  background: transparent;
+  border-color: transparent;
+}
+.sound input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--green);
+  cursor: pointer;
 }
 
 /* --- Small screens: stack board above the panel ------------------------- */
