@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move } from 'chess.js';
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
@@ -17,6 +17,7 @@ import {
   type PositionEval,
 } from '../lib/review';
 import { boardBadge } from '../lib/icons';
+import { play, playMove, setSoundEnabled, soundEnabled } from '../lib/sounds';
 
 type RetryStatus = 'waiting' | 'checking' | 'correct' | 'wrong' | 'revealed';
 type Mode =
@@ -86,20 +87,27 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   const retryTried = mode.kind === 'retry' && mode.tried ? playUci(retryMove!.move.before, mode.tried) : null;
 
   let fen: string;
-  let lastMove: [string, string] | undefined;
+  let shownMove: Move | undefined; // the move that led to the position on the board
   if (explore) {
     fen = explore.fen;
-    const lm = explore.moves.at(-1) ?? game.moves[mode.kind === 'explore' ? mode.basePly - 1 : -1];
-    lastMove = lm && [lm.from, lm.to];
+    shownMove = explore.moves.at(-1) ?? game.moves[mode.kind === 'explore' ? mode.basePly - 1 : -1];
   } else if (retryMove) {
     fen = retryTried?.after ?? retryMove.move.before;
-    const lm = retryTried ?? game.moves[retryMove.ply - 2];
-    lastMove = lm && [lm.from, lm.to];
+    shownMove = retryTried ?? game.moves[retryMove.ply - 2];
   } else {
     fen = fens[ply];
-    const lm = game.moves[ply - 1];
-    lastMove = lm && [lm.from, lm.to];
+    shownMove = game.moves[ply - 1];
   }
+  const lastMove: [string, string] | undefined = shownMove && [shownMove.from, shownMove.to];
+
+  // --- Sounds: play the move's sound whenever the board changes ---------------
+  const [sound, setSound] = useState(soundEnabled);
+  const prevFen = useRef(fen);
+  useEffect(() => {
+    if (prevFen.current !== fen) playMove(shownMove);
+    prevFen.current = fen;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the position changes
+  }, [fen]);
 
   // --- Live engine for explore mode ------------------------------------------
   useEffect(() => {
@@ -186,6 +194,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     const after = playUci(target.move.before, uci);
     if (!after) return;
     const finish = (correct: boolean, note?: string) => {
+      play(correct ? 'correct' : 'wrong', 0.15);
       setMode((m) => (m.kind === 'retry' && m.tried === uci ? { ...m, status: correct ? 'correct' : 'wrong', note } : m));
       if (!correct) {
         setTimeout(() => {
@@ -395,6 +404,15 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
           </button>
           <button onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} title="Flip board (f)">
             ⇅
+          </button>
+          <button
+            onClick={() => {
+              setSoundEnabled(!sound);
+              setSound(!sound);
+            }}
+            title={sound ? 'Mute move sounds' : 'Turn move sounds on'}
+          >
+            {sound ? '🔊' : '🔇'}
           </button>
         </div>
       </aside>

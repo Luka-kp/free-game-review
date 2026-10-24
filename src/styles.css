@@ -700,7 +700,7 @@ cg-board square.last-move {
 
 .nav {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 6px;
   padding: 10px 12px 12px;
   flex: none;

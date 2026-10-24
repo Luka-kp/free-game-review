@@ -6,6 +6,12 @@ in your browser — nothing is uploaded anywhere.
 
 ## Run it
 
+On Windows, double-click **Start Free Game Review.bat**. It installs what's needed the first
+time, starts the app and opens it in Brave (or your default browser). Keep its window open
+while you use the app; close it to stop.
+
+Or from a terminal:
+
 ```bash
 npm install
 npm run dev
@@ -32,6 +38,8 @@ click it and the game opens straight in this app.
 - **Eval bar and eval graph** (click the graph to jump).
 - **Explore**: drag any piece to try your own idea; the engine shows its top 3 lines live.
 - **Retry mistakes**: replay the positions where you went wrong and find the better move.
+- **Move sounds** for moves, captures, castling, checks, promotions and checkmate
+  (synthesised in the browser; 🔊 button to mute).
 - Analysed games are cached, so reopening a review is instant.
 
 Keyboard: ← / → step through moves, Home / End, `f` flips the board, Esc leaves explore/retry.
