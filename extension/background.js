@@ -1,9 +1,9 @@
-// Toolbar button: on a chess.com game page, open that game in the review app.
-// Change APP_URL if you host the app somewhere other than the local dev server.
-const APP_URL = 'http://localhost:5173/';
-
+// Toolbar button: on a chess.com game page, open that game in the Free Game
+// Review app (it registers freegamereview:// links when installed). The browser
+// asks once whether to allow opening the app.
 chrome.action.onClicked.addListener((tab) => {
   const url = tab.url || '';
   const isGame = /chess\.com\/.*(live|daily)\/(game\/)?\d{5,}/.test(url);
-  chrome.tabs.create({ url: isGame ? `${APP_URL}?game=${encodeURIComponent(url)}` : APP_URL });
+  const link = isGame ? `freegamereview://review?game=${encodeURIComponent(url)}` : 'freegamereview://open';
+  chrome.tabs.update(tab.id, { url: link });
 });

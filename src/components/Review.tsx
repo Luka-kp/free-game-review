@@ -3,8 +3,9 @@ import { Chess, type Move } from 'chess.js';
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
 import { Board } from './Board';
+import { Icon } from './Icon';
 import { Badge, CoachCard, EvalBar, EvalGraph, MoveList, Summary } from './Panels';
-import { Engine, type EngineLine, type Score } from '../lib/engine';
+import { liveEngine, type EngineLine, type Score } from '../lib/engine';
 import {
   buildReview,
   formatScore,
@@ -27,10 +28,6 @@ type Mode =
 
 const BAD: Classification[] = ['mistake', 'miss', 'blunder'];
 const NO_BEST_ARROW: Classification[] = ['best', 'book', 'forced', 'brilliant', 'great'];
-
-// One engine for live analysis (explore mode and checking retry attempts).
-let liveEngine: Engine | null = null;
-const getLiveEngine = () => (liveEngine ??= new Engine(32));
 
 interface Props {
   game: ParsedGame;
@@ -67,6 +64,11 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   const [mode, setMode] = useState<Mode>({ kind: 'review' });
   const [tab, setTab] = useState<'summary' | 'moves'>('summary');
   const [showEngine, setShowEngine] = useState(false);
+  // The accuracy reveal plays the first time the report shows, not on every tab switch.
+  const reportShown = useRef(false);
+  useEffect(() => {
+    if (tab === 'summary') reportShown.current = true;
+  });
   const [live, setLive] = useState<{ fen: string; lines: EngineLine[]; score?: Score } | null>(null);
 
   // --- Position currently on the board -------------------------------------
@@ -125,7 +127,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       setLive({ fen, lines: [], score: t.score });
       return;
     }
-    const engine = getLiveEngine();
+    const engine = liveEngine();
     engine.cancelAll();
     setLive({ fen, lines: [] });
     void engine.analyze(fen, { depth: 22, multiPv: 3 }, (lines) => setLive({ fen, lines, score: lines[0]?.score }));
@@ -133,6 +135,8 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   }, [mode.kind, fen]);
 
   // --- Navigation ------------------------------------------------------------
+  const flip = () => setOrientation((o) => (o === 'white' ? 'black' : 'white'));
+
   const go = useCallback(
     (p: number) => {
       setMode({ kind: 'review' });
@@ -173,7 +177,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       else if (e.key === 'Home') go(0);
       else if (e.key === 'End') go(n);
       else if (e.key === 'Escape') go(ply);
-      else if (e.key === 'f') setOrientation((o) => (o === 'white' ? 'black' : 'white'));
+      else if (e.key === 'f') flip();
       else return;
       e.preventDefault();
     };
@@ -223,7 +227,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       finish(ok, ok ? undefined : `${after.san} isn’t it — try again.`);
     };
     if (term) return judge(term.score);
-    const engine = getLiveEngine();
+    const engine = liveEngine();
     engine.cancelAll();
     void engine.analyze(after.after, { depth: 14, multiPv: 1 }).then((lines) => lines?.[0] && judge(lines[0].score));
   };
@@ -302,14 +306,20 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
 
       <aside className="panel">
         <div className="panel-head">
-          <button className="link" onClick={onBack}>
-            ← Games
+          <button className="icon-btn" onClick={onBack} title="Back to games" aria-label="Back to games">
+            <Icon name="back" size={22} />
           </button>
           <div className="panel-title">
             <div>
               {h.White} vs {h.Black} <span className="muted">{h.Result}</span>
             </div>
             {opening && <div className="muted small">{opening}</div>}
+          </div>
+          <div className="head-actions">
+            <button className="icon-btn" onClick={flip} title="Flip board" aria-label="Flip board">
+              <Icon name="flip" />
+            </button>
+            <SoundControl compact />
           </div>
         </div>
 
@@ -325,7 +335,13 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
         <div className={`panel-body ${tab}`}>
           {tab === 'summary' && (
             <>
-              <Summary review={review} white={h.White || 'White'} black={h.Black || 'Black'} onJump={jumpTo} />
+              <Summary
+                review={review}
+                white={h.White || 'White'}
+                black={h.Black || 'Black'}
+                animate={!reportShown.current}
+                onJump={jumpTo}
+              />
               <div className="summary-actions">
                 <button
                   className="primary"
@@ -352,9 +368,17 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
                   <CoachCard m={review.moves[ply - 1]} opening={opening} />
                   <div className="coach-actions">
                     {ply > 0 && BAD.includes(review.moves[ply - 1].classification) && (
-                      <button onClick={() => startRetry(ply)}>↻ Retry</button>
+                      <button onClick={() => startRetry(ply)}>
+                        <Icon name="retry" size={18} />
+                        Retry
+                      </button>
                     )}
-                    {nextBad(ply) && <button onClick={() => go(nextBad(ply)!.ply)}>Next mistake ›</button>}
+                    {nextBad(ply) && (
+                      <button onClick={() => go(nextBad(ply)!.ply)}>
+                        Next mistake
+                        <Icon name="next" size={18} />
+                      </button>
+                    )}
                     <label className="toggle">
                       <input type="checkbox" checked={showEngine} onChange={(e) => setShowEngine(e.target.checked)} />
                       Engine arrow
@@ -395,20 +419,25 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
 
         <EvalGraph review={review} ply={ply} onSelect={go} />
         <div className="nav">
-          <button onClick={() => go(0)} title="Start (Home)">
-            ⏮
+          <button className="step" onClick={() => go(0)} title="Start (Home)" aria-label="First move">
+            <Icon name="first" size={24} />
           </button>
-          <button onClick={() => go(ply - 1)} title="Previous (←)">
-            ◀
+          <button className="step main" onClick={() => go(ply - 1)} title="Previous (←)" aria-label="Previous move">
+            <Icon name="prev" size={28} />
           </button>
-          <button onClick={() => go(mode.kind === 'review' ? ply + 1 : ply)} title="Next (→)">
-            ▶
+          <button
+            className="step main"
+            onClick={() => go(mode.kind === 'review' ? ply + 1 : ply)}
+            title="Next (→)"
+            aria-label="Next move"
+          >
+            <Icon name="next" size={28} />
           </button>
-          <button onClick={() => go(n)} title="End (End)">
-            ⏭
+          <button className="step" onClick={() => go(n)} title="End (End)" aria-label="Last move">
+            <Icon name="last" size={24} />
           </button>
-          <button onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} title="Flip board (f)">
-            ⇅
+          <button className="flip" onClick={flip} title="Flip board (f)" aria-label="Flip board">
+            <Icon name="flip" />
           </button>
           <SoundControl />
         </div>
@@ -417,11 +446,12 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   );
 }
 
-function SoundControl() {
+/** Mute button plus volume slider; `compact` (phone top bar) is just the button. */
+function SoundControl({ compact = false }: { compact?: boolean }) {
   const [on, setOn] = useState(soundEnabled);
   const [vol, setVol] = useState(soundVolume);
   const level = on ? vol : 0;
-  const icon = level === 0 ? '🔇' : level < 0.35 ? '🔈' : level < 0.7 ? '🔉' : '🔊';
+  const icon = level === 0 ? 'volumeOff' : level < 0.35 ? 'volumeLow' : level < 0.7 ? 'volumeMid' : 'volumeHigh';
   const toggle = () => {
     setSoundEnabled(!on);
     setOn(!on);
@@ -435,11 +465,20 @@ function SoundControl() {
       setOn(true);
     }
   };
+  const button = (
+    <button
+      className="icon-btn"
+      onClick={toggle}
+      title={on ? 'Mute move sounds' : 'Turn move sounds on'}
+      aria-label={on ? 'Mute move sounds' : 'Turn move sounds on'}
+    >
+      <Icon name={icon} />
+    </button>
+  );
+  if (compact) return button;
   return (
     <div className="sound">
-      <button onClick={toggle} title={on ? 'Mute move sounds' : 'Turn move sounds on'}>
-        {icon}
-      </button>
+      {button}
       <input
         type="range"
         min={0}

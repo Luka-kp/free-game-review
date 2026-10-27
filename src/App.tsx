@@ -1,7 +1,10 @@
 import { useRef, useState } from 'react';
 import { GamePicker } from './components/GamePicker';
 import { Review } from './components/Review';
-import { EnginePool } from './lib/engine';
+import { Settings } from './components/Settings';
+import { UpdateNotice } from './components/UpdateNotice';
+import { Icon } from './components/Icon';
+import { analysisPool, engineKind, engineName, enginesReady } from './lib/engine';
 import { loadBook } from './lib/book';
 import { buildReview, parsePgn, positionFens, terminalEval, type ParsedGame, type PositionEval } from './lib/review';
 import { cacheKey, getCachedEvals, load, save, setCachedEvals } from './lib/storage';
@@ -11,13 +14,11 @@ type View =
   | { kind: 'analyzing'; game: ParsedGame; done: number; total: number; started: number }
   | { kind: 'review'; game: ParsedGame; evals: PositionEval[]; orientation: 'white' | 'black' };
 
-let pool: EnginePool | null = null;
-const getPool = () => (pool ??= new EnginePool());
-
 export default function App() {
   const [depth, setDepthState] = useState(() => load('fgr:depth', 16));
   const [view, setView] = useState<View>({ kind: 'home' });
   const [error, setError] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [summaries, setSummaries] = useState(() => load<Record<string, { w: number; b: number }>>('fgr:summaries', {}));
   const abort = useRef<AbortController | null>(null);
 
@@ -32,7 +33,7 @@ export default function App() {
     try {
       game = parsePgn(pgn);
     } catch {
-      setError('That PGN could not be read. Paste the full game text including the moves.');
+      setError('That PGN couldn’t be read. Paste the whole game text, including the moves.');
       return;
     }
     if (game.moves.length === 0) {
@@ -41,9 +42,10 @@ export default function App() {
     }
 
     const fens = positionFens(game);
-    const key = cacheKey(game.startFen + game.moves.map((m) => m.lan).join(' '), depth);
     const bookReady = loadBook();
-    let evals = getCachedEvals(key);
+    await enginesReady;
+    const key = cacheKey(game.startFen + game.moves.map((m) => m.lan).join(' '), depth, engineKind());
+    let evals = await getCachedEvals(key);
 
     if (!evals) {
       const results: (PositionEval | null)[] = fens.map(terminalEval);
@@ -53,16 +55,22 @@ export default function App() {
       let done = 0;
       const started = Date.now();
       setView({ kind: 'analyzing', game, done, total: todo.length, started });
-      await getPool().analyzeAll(
-        todo.map((i) => fens[i]),
-        { depth, multiPv: 2, movetime: depth * 400 },
-        (j, lines) => {
-          const trimmed = lines.map((l) => ({ ...l, pv: l.pv.slice(0, 12) }));
-          results[todo[j]] = { score: trimmed[0]?.score ?? { cp: 0 }, lines: trimmed };
-          setView({ kind: 'analyzing', game, done: ++done, total: todo.length, started });
-        },
-        ctrl.signal,
-      );
+      try {
+        await analysisPool().analyzeAll(
+          todo.map((i) => fens[i]),
+          { depth, multiPv: 2, movetime: depth * 400 },
+          (j, lines) => {
+            const trimmed = lines.map((l) => ({ ...l, pv: l.pv.slice(0, 12) }));
+            results[todo[j]] = { score: trimmed[0]?.score ?? { cp: 0 }, lines: trimmed };
+            setView({ kind: 'analyzing', game, done: ++done, total: todo.length, started });
+          },
+          ctrl.signal,
+        );
+      } catch (e) {
+        setView({ kind: 'home' });
+        setError((e as Error).message);
+        return;
+      }
       if (ctrl.signal.aborted) return;
       evals = results as PositionEval[];
       setCachedEvals(key, evals);
@@ -87,11 +95,22 @@ export default function App() {
     <div className="app">
       {/* Kept mounted so the game list survives a trip to the review screen. */}
       <div hidden={view.kind !== 'home'}>
-        {error && <div className="error page-error">{error}</div>}
-        <GamePicker depth={depth} setDepth={setDepth} summaries={summaries} onReview={startReview} />
+        <header className="topbar">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden>
+              !!
+            </span>
+            Free Game Review
+          </div>
+          <span className="spacer" />
+          <button className="icon-btn" onClick={() => setSettingsOpen(true)} title="Settings" aria-label="Settings">
+            <Icon name="settings" size={22} />
+          </button>
+        </header>
+        <GamePicker summaries={summaries} error={error} onReview={startReview} />
       </div>
 
-      {view.kind === 'analyzing' && <Analyzing view={view} onCancel={cancel} />}
+      {view.kind === 'analyzing' && <Analyzing view={view} depth={depth} onCancel={cancel} />}
 
       {view.kind === 'review' && (
         <Review
@@ -102,32 +121,47 @@ export default function App() {
           onBack={() => setView({ kind: 'home' })}
         />
       )}
+
+      {settingsOpen && <Settings depth={depth} setDepth={setDepth} onClose={() => setSettingsOpen(false)} />}
+      <UpdateNotice />
     </div>
   );
 }
 
-function Analyzing({ view, onCancel }: { view: Extract<View, { kind: 'analyzing' }>; onCancel: () => void }) {
+const STRENGTH: Record<number, string> = { 12: 'Fast', 16: 'Standard', 20: 'Deep' };
+
+function Analyzing({
+  view,
+  depth,
+  onCancel,
+}: {
+  view: Extract<View, { kind: 'analyzing' }>;
+  depth: number;
+  onCancel: () => void;
+}) {
   const { game, done, total, started } = view;
   const pct = total ? done / total : 1;
   const elapsed = (Date.now() - started) / 1000;
   const eta = done > 2 ? Math.round((elapsed / done) * (total - done)) : null;
+  const engines = analysisPool().size;
   return (
     <div className="analyzing">
-      <div className="analyzing-card">
+      <div className="analyzing-card" role="status">
         <div className="analyzing-title">
-          {game.headers.White} vs {game.headers.Black}
+          {game.headers.White || 'White'} vs {game.headers.Black || 'Black'}
         </div>
         <div className="muted small">
-          Stockfish is checking every move ({getPool().size} engines in parallel)…
+          {engineName()} is checking every move on {engines} {engines === 1 ? 'core' : 'cores'} (
+          {STRENGTH[depth] ?? `depth ${depth}`} strength).
         </div>
-        <div className="progress">
+        <div className="progress" aria-hidden>
           <div className="progress-fill" style={{ width: `${pct * 100}%` }} />
         </div>
         <div className="analyzing-meta muted small">
           <span>
-            {done} / {total} positions
+            {done} of {total} positions
           </span>
-          <span>{eta !== null ? `~${eta}s left` : ''}</span>
+          <span>{eta !== null ? `about ${eta} s left` : ''}</span>
         </div>
         <button onClick={onCancel}>Cancel</button>
       </div>

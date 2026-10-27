@@ -1,5 +1,7 @@
-// Thin UCI wrapper around the Stockfish WASM build running in a Web Worker,
-// plus a small pool that analyses many positions in parallel.
+// Stockfish for the review. In the app, the bundled native engine runs through
+// Rust (all CPU cores, full-strength network). In a plain browser, or if the
+// native one can't start, the WebAssembly build runs in Web Workers instead.
+import { Channel, asError, invoke, isApp } from './native';
 
 /** Engine score from White's point of view. For mates, `cp` is ±100000 so
  *  sorting and sign checks still work; `mate` 0 means the position is mate. */
@@ -21,6 +23,137 @@ export interface SearchOptions {
   movetime?: number; // ms cap so a single position can't stall the review
 }
 
+/** One engine for live analysis. Callers cancel before starting a new search. */
+export interface LiveEngine {
+  analyze(fen: string, opts: SearchOptions, onUpdate?: (lines: EngineLine[]) => void): Promise<EngineLine[] | null>;
+  cancelAll(): void;
+}
+
+/** Engines that analyse many independent positions in parallel. */
+export interface AnalysisPool {
+  readonly size: number;
+  analyzeAll(
+    fens: string[],
+    opts: SearchOptions,
+    onResult: (index: number, lines: EngineLine[]) => void,
+    signal?: AbortSignal,
+  ): Promise<void>;
+}
+
+// --- Choosing an engine -------------------------------------------------------
+
+interface NativeInfo {
+  native: boolean;
+  name: string;
+  workers: number;
+}
+
+let native: NativeInfo | null = null;
+let pool: AnalysisPool | null = null;
+let live: LiveEngine | null = null;
+
+/** Starts the native engine in the app; resolves once the choice is made. */
+export const enginesReady: Promise<void> = (async () => {
+  if (!isApp) return;
+  try {
+    const info = await invoke<NativeInfo>('engine_info');
+    if (info.native) native = info;
+  } catch {
+    // Fall back to WebAssembly.
+  }
+})();
+
+/** Which engine is in use, e.g. for the cache key and the analysing screen. */
+export function engineKind(): 'native' | 'web' {
+  return native ? 'native' : 'web';
+}
+
+export function engineName(): string {
+  return native?.name.replace(/ by .*$/, '') || 'Stockfish 19 lite';
+}
+
+/** The review pool. Call after `enginesReady`. */
+export function analysisPool(): AnalysisPool {
+  return (pool ??= native ? new NativePool(native.workers) : new EnginePool());
+}
+
+/** The live-analysis engine. Call after `enginesReady` (any review screen is). */
+export function liveEngine(): LiveEngine {
+  return (live ??= native ? new NativeLive() : new Engine(32));
+}
+
+// --- Native engine (Rust side: src-tauri/src/engine.rs) --------------------------
+
+type BatchEvent = { kind: 'result'; index: number; lines: EngineLine[] } | { kind: 'done' };
+type LiveEvent = { kind: 'info'; id: number; lines: EngineLine[] } | { kind: 'done'; id: number; lines: EngineLine[] | null };
+
+let batchSeq = 0;
+
+class NativePool implements AnalysisPool {
+  constructor(readonly size: number) {}
+
+  async analyzeAll(
+    fens: string[],
+    opts: SearchOptions,
+    onResult: (index: number, lines: EngineLine[]) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const id = ++batchSeq;
+    const onAbort = () => void invoke('engine_batch_cancel', { id }).catch(() => {});
+    signal?.addEventListener('abort', onAbort);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const channel = new Channel<BatchEvent>();
+        channel.onmessage = (e) => {
+          if (e.kind === 'done') resolve();
+          else if (!signal?.aborted) onResult(e.index, e.lines);
+        };
+        invoke('engine_batch', { id, fens, opts, onEvent: channel }).catch((err) => reject(asError(err)));
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+class NativeLive implements LiveEngine {
+  // Ids only ever grow, even across a page reload, so Rust can tell which request is newest.
+  private seq = Date.now();
+  private pending: ((lines: EngineLine[] | null) => void) | null = null;
+
+  analyze(fen: string, opts: SearchOptions, onUpdate?: (lines: EngineLine[]) => void) {
+    this.settle(null);
+    const id = ++this.seq;
+    return new Promise<EngineLine[] | null>((resolve) => {
+      this.pending = resolve;
+      const channel = new Channel<LiveEvent>();
+      channel.onmessage = (e) => {
+        if (e.id !== this.seq) return; // replaced by a newer search
+        if (e.kind === 'info') onUpdate?.(e.lines);
+        else this.settle(e.lines);
+      };
+      invoke('engine_live', { id, fen, opts, onEvent: channel }).catch(() => {
+        if (id === this.seq) this.settle(null);
+      });
+    });
+  }
+
+  cancelAll() {
+    if (!this.pending) return;
+    this.seq++;
+    this.settle(null);
+    void invoke('engine_live_stop', { id: this.seq }).catch(() => {});
+  }
+
+  private settle(lines: EngineLine[] | null) {
+    const resolve = this.pending;
+    this.pending = null;
+    resolve?.(lines);
+  }
+}
+
+// --- WebAssembly engine ---------------------------------------------------------
+
 const ENGINE_URL = `${import.meta.env.BASE_URL}engine/stockfish.js`;
 
 interface Job {
@@ -30,7 +163,7 @@ interface Job {
   resolve: (lines: EngineLine[] | null) => void;
 }
 
-export class Engine {
+export class Engine implements LiveEngine {
   private worker: Worker;
   private ready: Promise<void>;
   private waiters: { token: string; resolve: () => void }[] = [];
@@ -159,8 +292,8 @@ function parseInfo(line: string, fen: string): { multipv: number; line: EngineLi
   return { multipv, line: { move: pv[0], pv, score, depth } };
 }
 
-/** A set of engines that analyse independent positions in parallel. */
-export class EnginePool {
+/** WebAssembly engines in parallel Web Workers. */
+export class EnginePool implements AnalysisPool {
   readonly size: number;
   private engines: Engine[] = [];
 

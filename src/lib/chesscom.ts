@@ -1,5 +1,6 @@
 // chess.com's free Published-Data API (https://www.chess.com/news/view/published-data-api).
 // Only finished games are available here.
+import { asError, invoke, isApp } from './native';
 
 export interface ChessComPlayer {
   username: string;
@@ -21,18 +22,33 @@ export interface ChessComGame {
 
 const API = 'https://api.chess.com/pub/player';
 
+/** GET JSON from the API: through Rust in the app, with fetch in a browser. */
+async function get<T>(url: string): Promise<{ status: number; data?: T }> {
+  if (isApp) {
+    const res = await invoke<{ status: number; body: string }>('chesscom_get', { url }).catch((e) => {
+      throw asError(e);
+    });
+    return { status: res.status, data: res.status === 200 ? (JSON.parse(res.body) as T) : undefined };
+  }
+  const res = await fetch(url).catch(() => {
+    throw new Error('Could not reach chess.com. Check your internet connection.');
+  });
+  return { status: res.status, data: res.ok ? ((await res.json()) as T) : undefined };
+}
+
 export async function fetchArchives(username: string): Promise<string[]> {
-  const res = await fetch(`${API}/${encodeURIComponent(username.trim().toLowerCase())}/games/archives`);
+  const res = await get<{ archives: string[] }>(
+    `${API}/${encodeURIComponent(username.trim().toLowerCase())}/games/archives`,
+  );
   if (res.status === 404) throw new Error(`No chess.com player named "${username}".`);
-  if (!res.ok) throw new Error(`chess.com returned ${res.status}. Try again in a moment.`);
-  const data = (await res.json()) as { archives: string[] };
-  return data.archives.slice().reverse(); // newest month first
+  if (!res.data) throw new Error(`chess.com returned ${res.status}. Try again in a moment.`);
+  return res.data.archives.slice().reverse(); // newest month first
 }
 
 export async function fetchMonth(archiveUrl: string): Promise<ChessComGame[]> {
-  const res = await fetch(archiveUrl);
-  if (!res.ok) throw new Error(`chess.com returned ${res.status}.`);
-  const data = (await res.json()) as { games: ChessComGame[] };
+  const res = await get<{ games: ChessComGame[] }>(archiveUrl);
+  if (!res.data) throw new Error(`chess.com returned ${res.status}.`);
+  const data = res.data;
   return data.games.filter((g) => g.rules === 'chess' && g.pgn).sort((a, b) => b.end_time - a.end_time);
 }
 
@@ -43,11 +59,20 @@ export function gameIdFromLink(text: string): string | null {
 
 /** Find a game by id among a player's recent games (the public API has no lookup by id). */
 export async function findRecentGame(username: string, id: string, months = 3): Promise<ChessComGame | null> {
-  const archives = await fetchArchives(username);
-  for (const url of archives.slice(0, months)) {
-    const game = (await fetchMonth(url)).find((g) => g.url.endsWith(`/${id}`));
-    if (game) return game;
+  const archives = (await fetchArchives(username)).slice(0, months);
+  let lastError: unknown = null;
+  let failed = 0;
+  for (const url of archives) {
+    // chess.com sometimes fails on a single month (lately the current one); look in the others.
+    try {
+      const game = (await fetchMonth(url)).find((g) => g.url.endsWith(`/${id}`));
+      if (game) return game;
+    } catch (e) {
+      lastError = e;
+      failed++;
+    }
   }
+  if (failed === archives.length && lastError) throw lastError;
   return null;
 }
 

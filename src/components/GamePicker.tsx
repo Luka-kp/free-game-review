@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   colorOf,
   fetchArchives,
@@ -8,22 +9,20 @@ import {
   resultFor,
   type ChessComGame,
 } from '../lib/chesscom';
+import { CLASSIFICATIONS } from '../lib/review';
+import { invoke, isApp } from '../lib/native';
 import { load, save } from '../lib/storage';
-
-export const DEPTHS = [
-  { depth: 12, label: 'Fast' },
-  { depth: 16, label: 'Standard' },
-  { depth: 20, label: 'Deep' },
-];
+import { Badge } from './Panels';
+import { Icon, type IconName } from './Icon';
 
 interface Props {
-  depth: number;
-  setDepth: (d: number) => void;
   summaries: Record<string, { w: number; b: number }>;
+  error: string;
   onReview: (pgn: string, orientation: 'white' | 'black', url?: string) => void;
 }
 
 const TIME_CLASSES = ['all', 'bullet', 'blitz', 'rapid', 'daily'] as const;
+const TIME_ICON: Record<string, IconName> = { bullet: 'bullet', blitz: 'blitz', rapid: 'rapid', daily: 'daily' };
 
 function fmtTimeControl(tc: string): string {
   if (tc.includes('/')) return `${Math.round(Number(tc.split('/')[1]) / 86400)} day`;
@@ -32,7 +31,25 @@ function fmtTimeControl(tc: string): string {
   return inc ? `${mins}+${inc}` : `${mins} min`;
 }
 
-export function GamePicker({ depth, setDepth, summaries, onReview }: Props) {
+function fmtDate(seconds: number): string {
+  const d = new Date(seconds * 1000);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(new Date()) - day(d)) / 86400000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: days > 300 ? 'numeric' : undefined });
+}
+
+/** A chess.com game link from the browser button: freegamereview://review?game=<link>. */
+function gameFromAppLink(url: string): string | null {
+  try {
+    return new URL(url).searchParams.get('game');
+  } catch {
+    return null;
+  }
+}
+
+export function GamePicker({ summaries, error: pageError, onReview }: Props) {
   const [username, setUsername] = useState(() => load('fgr:username', ''));
   const [archives, setArchives] = useState<string[]>([]);
   const [monthsLoaded, setMonthsLoaded] = useState(0);
@@ -43,6 +60,25 @@ export function GamePicker({ depth, setDepth, summaries, onReview }: Props) {
   const [filter, setFilter] = useState<(typeof TIME_CLASSES)[number]>('all');
   const [pgn, setPgn] = useState('');
   const [finding, setFinding] = useState(false);
+  const usernameRef = useRef(username);
+  usernameRef.current = loadedFor || username;
+
+  /** Load months newest first. chess.com sometimes fails on a single month
+   *  (lately the current one), so skip those rather than giving up. */
+  const loadMonths = async (urls: string[], want: number) => {
+    let found: ChessComGame[] = [];
+    let i = 0;
+    let failed = 0;
+    while (i < urls.length && i < 4 && found.length < want) {
+      try {
+        found = found.concat(await fetchMonth(urls[i]));
+      } catch {
+        failed++;
+      }
+      i++;
+    }
+    return { found, used: i, allFailed: failed === i && i > 0 };
+  };
 
   const loadGames = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -54,15 +90,13 @@ export function GamePicker({ depth, setDepth, summaries, onReview }: Props) {
     try {
       const months = await fetchArchives(u);
       save('fgr:username', u);
-      let found: ChessComGame[] = [];
-      let i = 0;
-      // Pull recent months until there's a decent list to pick from.
-      while (i < months.length && i < 3 && found.length < 25) found = found.concat(await fetchMonth(months[i++]));
+      const { found, used, allFailed } = await loadMonths(months, 25);
       setArchives(months);
-      setMonthsLoaded(i);
+      setMonthsLoaded(used);
       setGames(found);
       setLoadedFor(u);
-      if (found.length === 0) setError('No finished standard-chess games found for this player.');
+      if (allFailed) setError('chess.com isn’t sending games right now. Try again in a minute.');
+      else if (found.length === 0) setError(`${u} has no finished standard chess games yet.`);
     } catch (err) {
       setError((err as Error).message || 'Could not reach chess.com.');
     } finally {
@@ -73,28 +107,23 @@ export function GamePicker({ depth, setDepth, summaries, onReview }: Props) {
   const loadOlder = async () => {
     if (monthsLoaded >= archives.length) return;
     setLoading(true);
-    try {
-      const more = await fetchMonth(archives[monthsLoaded]);
-      setGames((g) => g.concat(more));
-      setMonthsLoaded((m) => m + 1);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
+    const { found, used } = await loadMonths(archives.slice(monthsLoaded), 1);
+    setGames((g) => g.concat(found));
+    setMonthsLoaded((m) => m + used);
+    setLoading(false);
   };
 
   const reviewLink = async (link: string) => {
     const id = gameIdFromLink(link);
-    const u = (loadedFor || username).trim();
+    const u = usernameRef.current.trim();
     if (!id) return setError('That doesn’t look like a chess.com game link.');
-    if (!u) return setError('Enter your chess.com username first — game links are looked up in your recent games.');
+    if (!u) return setError('Enter your chess.com username first. Game links are looked up in your recent games.');
     setError('');
     setFinding(true);
     try {
       const game = await findRecentGame(u, id);
       if (game) onReview(game.pgn, colorOf(game, u), game.url);
-      else setError(`Couldn’t find that game in ${u}’s last 3 months of games.`);
+      else setError(`That game isn’t in ${u}’s last 3 months of games.`);
     } catch (err) {
       setError((err as Error).message || 'Could not reach chess.com.');
     } finally {
@@ -103,13 +132,23 @@ export function GamePicker({ depth, setDepth, summaries, onReview }: Props) {
   };
 
   useEffect(() => {
-    // Opened from the browser extension: ?game=<chess.com game link>
+    // Opened from the browser button: ?game=<link> on the web, freegamereview://… in the app.
     const link = new URLSearchParams(location.search).get('game');
     if (link) {
       history.replaceState(null, '', location.pathname);
       void reviewLink(link);
     }
     if (username) void loadGames();
+    if (!isApp) return;
+    void invoke<string | null>('take_launch_url').then((url) => {
+      const game = url && gameFromAppLink(url);
+      if (game) void reviewLink(game);
+    });
+    const off = listen<string>('open-url', (e) => {
+      const game = gameFromAppLink(e.payload);
+      if (game) void reviewLink(game);
+    });
+    return () => void off.then((f) => f());
     // Only on first load, for the remembered username.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -123,111 +162,140 @@ export function GamePicker({ depth, setDepth, summaries, onReview }: Props) {
 
   const shown = games.filter((g) => filter === 'all' || g.time_class === filter);
   const me = loadedFor.toLowerCase();
+  const classes = TIME_CLASSES.filter((t) => t === 'all' || games.some((g) => g.time_class === t));
+  const shownError = pageError || error;
 
   return (
-    <div className="home">
-      <header className="hero">
-        <h1>
-          Free Game Review <span className="hero-badge">!!</span>
-        </h1>
-        <p className="muted">
-          Brilliant moves, blunders, accuracy and the best line — computed on your own computer with Stockfish 19.
-        </p>
-      </header>
+    <main className="home">
+      {games.length === 0 && (
+        <section className="welcome">
+          <h1>See the brilliant moves and blunders in your games</h1>
+          <p>
+            Enter your chess.com username and pick a game. Stockfish checks every move right here on this device, and
+            you get accuracy, move ratings and the best line, free.
+          </p>
+          <div className="badge-row" aria-hidden>
+            {CLASSIFICATIONS.map((c) => (
+              <Badge key={c} c={c} size={34} />
+            ))}
+          </div>
+        </section>
+      )}
 
       <form className="search" onSubmit={loadGames}>
         <input
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           placeholder="chess.com username"
+          aria-label="chess.com username"
           spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
           autoFocus={!username}
         />
         <button className="primary" disabled={loading || !username.trim()}>
-          {loading ? 'Loading…' : 'Load games'}
+          {loading && games.length === 0 ? 'Loading…' : 'Load games'}
         </button>
-        <select value={depth} onChange={(e) => setDepth(Number(e.target.value))} title="Analysis strength">
-          {DEPTHS.map((d) => (
-            <option key={d.depth} value={d.depth}>
-              {d.label} (depth {d.depth})
-            </option>
-          ))}
-        </select>
       </form>
 
-      {error && <div className="error">{error}</div>}
+      {shownError && <div className="error">{shownError}</div>}
 
       {games.length > 0 && (
-        <section className="games">
-          <div className="filters">
-            {TIME_CLASSES.map((t) => (
-              <button key={t} className={filter === t ? 'on' : ''} onClick={() => setFilter(t)}>
+        <>
+          <div className="games-head">
+            <h2>{loadedFor}’s games</h2>
+          </div>
+          <div className="filters" role="tablist">
+            {classes.map((t) => (
+              <button key={t} className={filter === t ? 'on' : ''} onClick={() => setFilter(t)} role="tab">
+                {t !== 'all' && <Icon name={TIME_ICON[t]} size={16} />}
                 {t[0].toUpperCase() + t.slice(1)}
               </button>
             ))}
           </div>
-          {shown.map((g) => {
-            const myColor = g.black.username.toLowerCase() === me ? 'black' : 'white';
-            const mine = myColor === 'white' ? g.white : g.black;
-            const opp = myColor === 'white' ? g.black : g.white;
-            const result = resultFor(g, me);
-            const acc = summaries[g.url];
-            return (
-              <button key={g.url} className="game" onClick={() => onReview(g.pgn, myColor, g.url)}>
-                <span className={`result ${result}`}>{result === 'win' ? 'W' : result === 'loss' ? 'L' : '½'}</span>
-                <span className="game-players">
-                  <span>
-                    <span className={`player-color ${myColor[0]}`} /> {mine.username} <span className="muted">({mine.rating})</span>
-                  </span>
-                  <span>
-                    <span className={`player-color ${myColor === 'white' ? 'b' : 'w'}`} /> {opp.username}{' '}
-                    <span className="muted">({opp.rating})</span>
-                  </span>
+          <section className="games">
+            {shown.length === 0 && <div className="empty">No {filter} games in these months.</div>}
+            {shown.map((g) => {
+              const myColor = g.black.username.toLowerCase() === me ? 'black' : 'white';
+              const mine = myColor === 'white' ? g.white : g.black;
+              const opp = myColor === 'white' ? g.black : g.white;
+              const result = resultFor(g, me);
+              const acc = summaries[g.url];
+              const tc = (
+                <span className="tc">
+                  {TIME_ICON[g.time_class] && <Icon name={TIME_ICON[g.time_class]} size={15} />}
+                  {fmtTimeControl(g.time_control)}
                 </span>
-                <span className="game-meta muted">
-                  <span>
-                    {g.time_class} · {fmtTimeControl(g.time_control)}
+              );
+              return (
+                <button key={g.url} className="game" onClick={() => onReview(g.pgn, myColor, g.url)}>
+                  <span className={`result ${result}`} aria-label={result}>
+                    {result === 'win' ? 'W' : result === 'loss' ? 'L' : '½'}
                   </span>
-                  <span>{new Date(g.end_time * 1000).toLocaleDateString()}</span>
-                </span>
-                <span className="game-acc">
-                  {acc ? (
-                    <>
-                      <b>{(myColor === 'white' ? acc.w : acc.b).toFixed(1)}</b>
-                      <span className="muted small">accuracy</span>
-                    </>
-                  ) : (
-                    <span className="review-cta">Review ›</span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
+                  <span className="game-players">
+                    <span className="game-player">
+                      <span className={`player-color ${myColor[0]}`} />
+                      <span className="name">{mine.username}</span>
+                      <span className="rating">{mine.rating}</span>
+                    </span>
+                    <span className="game-player opp">
+                      <span className={`player-color ${myColor === 'white' ? 'b' : 'w'}`} />
+                      <span className="name">{opp.username}</span>
+                      <span className="rating">{opp.rating}</span>
+                    </span>
+                    <span className="game-sub">
+                      {tc}
+                      <span>{fmtDate(g.end_time)}</span>
+                    </span>
+                  </span>
+                  <span className="game-meta">
+                    {tc}
+                    <span>{fmtDate(g.end_time)}</span>
+                  </span>
+                  <span className="game-acc">
+                    {acc ? (
+                      <span className={`acc-chip ${myColor[0]}`} title="Your accuracy">
+                        {(myColor === 'white' ? acc.w : acc.b).toFixed(1)}
+                      </span>
+                    ) : (
+                      <span className="review-cta">Review</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </section>
           {monthsLoaded < archives.length && (
             <button className="more" onClick={loadOlder} disabled={loading}>
               {loading ? 'Loading…' : 'Load older games'}
             </button>
           )}
-        </section>
+        </>
       )}
 
       <details className="paste">
-        <summary>Or paste a game link or PGN</summary>
-        <textarea
-          value={pgn}
-          onChange={(e) => setPgn(e.target.value)}
-          placeholder={'https://www.chess.com/game/live/123456789\n\nor a full PGN:\n[Event "Live Chess"]\n1. e4 e5 2. Nf3 Nc6 ...'}
-          rows={7}
-        />
-        <button className="primary" disabled={!pgn.trim() || finding} onClick={submitPaste}>
-          {finding ? 'Finding game…' : 'Review'}
-        </button>
+        <summary>
+          <Icon name="link" />
+          Review a game link or PGN
+        </summary>
+        <div className="paste-body">
+          <textarea
+            value={pgn}
+            onChange={(e) => setPgn(e.target.value)}
+            placeholder={'https://www.chess.com/game/live/123456789\n\nor a full PGN:\n[Event "Live Chess"]\n1. e4 e5 2. Nf3 Nc6 ...'}
+            rows={6}
+            spellCheck={false}
+          />
+          <button className="primary" disabled={!pgn.trim() || finding} onClick={submitPaste}>
+            {finding ? 'Finding game…' : 'Review game'}
+          </button>
+        </div>
       </details>
 
       <p className="footnote muted small">
-        Only finished games are listed. Using an engine during a live game breaks chess.com’s fair-play rules — review
+        Only finished games are listed. Using an engine during a live game breaks chess.com’s fair-play rules, so review
         after you play.
       </p>
-    </div>
+    </main>
   );
 }

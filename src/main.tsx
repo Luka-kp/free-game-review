@@ -4,10 +4,15 @@ import '@lichess-org/chessground/assets/chessground.base.css';
 import '@lichess-org/chessground/assets/chessground.brown.css';
 import '@lichess-org/chessground/assets/chessground.cburnett.css';
 import './styles.css';
-import App from './App';
+import { initStorage } from './lib/storage';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+// Settings are read synchronously at module load (sounds, last username), so
+// load them before importing the rest of the app.
+void initStorage().then(async () => {
+  const { default: App } = await import('./App');
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+});

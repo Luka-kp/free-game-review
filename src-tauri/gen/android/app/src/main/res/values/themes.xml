@@ -1,0 +1,7 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Always dark, matching the app, so starting up never flashes white. -->
+    <style name="Theme.free_game_review" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/ground</item>
+        <item name="android:colorBackground">@color/ground</item>
+    </style>
+</resources>

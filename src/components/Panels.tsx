@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Score } from '../lib/engine';
 import {
   CLASSIFICATIONS,
@@ -22,7 +22,7 @@ export function EvalBar({ score, orientation }: { score?: Score; orientation: 'w
   const flipped = orientation === 'black';
   return (
     <div className={`evalbar ${flipped ? 'flipped' : ''}`}>
-      <div className="evalbar-white" style={{ height: `${white * 100}%` }} />
+      <div className="evalbar-white" style={{ '--white': `${white * 100}%` } as React.CSSProperties} />
       {score && (
         <span className={`evalbar-label ${whiteAhead ? 'on-white' : 'on-black'}`}>
           {formatScore(score).replace(/^[+-]/, '')}
@@ -136,29 +136,58 @@ export function MoveList({
 
 // --- Summary -------------------------------------------------------------------
 
+/** Counts from 0 up to `target` on mount when `animate` is set (the report's
+ *  reveal), unless reduced motion is on. Later changes to `animate` are ignored. */
+function useCountUp(target: number, animate: boolean, ms = 900): number {
+  const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const [play] = useState(animate && !reduced);
+  const [value, setValue] = useState(play ? 0 : target);
+  useEffect(() => {
+    if (!play) return setValue(target);
+    let frame = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / ms);
+      setValue(target * (1 - Math.pow(1 - t, 3)));
+      if (t < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [target, play, ms]);
+  return value;
+}
+
 export function Summary({
   review,
   white,
   black,
+  animate = false,
   onJump,
 }: {
   review: GameReview;
   white: string;
   black: string;
+  animate?: boolean;
   onJump: (c: Classification, color: 'w' | 'b') => void;
 }) {
   const rows = CLASSIFICATIONS.filter((c) => review.counts.w[c] + review.counts.b[c] > 0 || c !== 'forced');
+  const accW = useCountUp(review.accuracy.w, animate);
+  const accB = useCountUp(review.accuracy.b, animate);
   return (
     <div className="summary">
       <div className="acc-row">
         <div className="acc-player">
           <span className="acc-name">{white}</span>
-          <span className="acc-value acc-white">{review.accuracy.w.toFixed(1)}</span>
+          <span className="acc-value acc-white" aria-label={review.accuracy.w.toFixed(1)}>
+            {accW.toFixed(1)}
+          </span>
         </div>
         <span className="acc-label">Accuracy</span>
         <div className="acc-player">
           <span className="acc-name">{black}</span>
-          <span className="acc-value acc-black">{review.accuracy.b.toFixed(1)}</span>
+          <span className="acc-value acc-black" aria-label={review.accuracy.b.toFixed(1)}>
+            {accB.toFixed(1)}
+          </span>
         </div>
       </div>
       <table className="counts">
