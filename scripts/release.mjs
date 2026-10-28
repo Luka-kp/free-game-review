@@ -2,13 +2,13 @@
 //
 //   npm run release -- 1.0.1 "What changed, shown in the update notice"
 //
-// Builds the Windows installer and the Android APK, uploads them to the
-// private updates repo, then points latest.json at them. Installed copies see
-// the update within a few hours, or the next time they start. The files also
-// land in releases/<version>/ for sending to someone new.
+// Builds the Windows installer and the Android APK and publishes them as a
+// release of the public repo Luka-kp/free-game-review-releases, together with
+// latest.json, which installed apps check for updates. The code stays in the
+// private repo. Installed copies see the update within a few hours, or the
+// next time they start. The files also land in releases/<version>/.
 //
-// One-time setup (see README): GitHub CLI logged in (`gh auth login`), and the
-// app's read-only key saved in ~/.free-game-review/update-token.txt.
+// One-time setup: GitHub CLI logged in (`gh auth login`).
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -16,7 +16,12 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const REPO = 'Luka-kp/free-game-review-updates';
+const REPO = 'Luka-kp/free-game-review-releases';
+// Same names in every release, so .../releases/latest/download/<name> always
+// gives the newest version.
+const SETUP = 'FreeGameReview-setup.exe';
+const APK = 'FreeGameReview.apk';
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const secrets = join(homedir(), '.free-game-review');
 
@@ -56,7 +61,9 @@ function buildAndroid() {
   rmSync(join(jniLibs, 'libapp_lib.so'), { force: true });
   copyFileSync(lib, join(jniLibs, 'libapp_lib.so'));
   const gradle = ['assembleUniversalRelease', '-x', 'rustBuildUniversalRelease', '-x', 'rustBuildArm64Release'];
-  const res = spawnSync('gradlew.bat', [...gradle, '-PtargetList=aarch64', '-ParchList=arm64', '-PabiList=arm64-v8a'], {
+  // Full path: Windows may be set not to run programs from the current folder by name.
+  const gradlew = `"${join(android, 'gradlew.bat')}"`;
+  const res = spawnSync(gradlew, [...gradle, '-PtargetList=aarch64', '-ParchList=arm64', '-PabiList=arm64-v8a'], {
     cwd: android,
     stdio: 'inherit',
     shell: true,
@@ -75,40 +82,32 @@ const newer = (a, b) => {
   return false;
 };
 
+const latestUrl = (name) => `https://github.com/${REPO}/releases/latest/download/${name}`;
+
 // --- Checks before spending ten minutes on builds ------------------------------
 
 console.log(`Releasing Free Game Review ${version}\n`);
 const updaterKey = join(secrets, 'updater.key');
-const tokenFile = join(secrets, 'update-token.txt');
 if (!existsSync(updaterKey)) fail(`Missing ${updaterKey} (the update signing key).`);
 if (!existsSync(join(secrets, 'android-signing.properties'))) fail('Missing the Android signing key in ~/.free-game-review.');
-if (!existsSync(tokenFile)) fail(`Missing ${tokenFile}: the app's read-only key for ${REPO}. See README.`);
 try {
   gh(['auth', 'status']);
 } catch {
   fail('GitHub CLI is not logged in. Run: gh auth login');
 }
 
+let repoExists = true;
 try {
   gh(['repo', 'view', REPO, '--json', 'name']);
 } catch {
-  console.log(`Creating private repo ${REPO}…`);
-  gh(['repo', 'create', REPO, '--private', '--description', 'Free Game Review updates']);
+  repoExists = false;
 }
-
-// The key baked into the app must be able to read the updates repo.
-const token = readFileSync(tokenFile, 'utf8').trim();
-const probe = await fetch(`https://api.github.com/repos/${REPO}`, { headers: { Authorization: `token ${token}` } });
-if (!probe.ok) fail(`The key in ${tokenFile} can't read ${REPO} (HTTP ${probe.status}). Check its repository access.`);
-
-let manifestSha;
-try {
-  const current = JSON.parse(gh(['api', `repos/${REPO}/contents/latest.json`]));
-  manifestSha = current.sha;
-  const live = JSON.parse(Buffer.from(current.content, 'base64').toString('utf8')).version;
-  if (!newer(version, live)) fail(`${version} is not newer than the published ${live}.`);
-} catch (e) {
-  if (e.status === 1 && !String(e.stderr).includes('404')) throw e;
+if (repoExists) {
+  const live = await fetch(latestUrl('latest.json'));
+  if (live.ok) {
+    const published = (await live.json()).version;
+    if (!newer(version, published)) fail(`${version} is not newer than the published ${published}.`);
+  }
 }
 
 // --- Version bump ---------------------------------------------------------------
@@ -152,45 +151,70 @@ const apkSha = createHash('sha256').update(readFileSync(apkPath)).digest('hex');
 
 const out = join(root, 'releases', version);
 mkdirSync(out, { recursive: true });
-const exe = join(out, `FreeGameReview-${version}-setup.exe`);
-const apk = join(out, `FreeGameReview-${version}.apk`);
-copyFileSync(join(nsisDir, setupName), exe);
-copyFileSync(apkPath, apk);
+copyFileSync(join(nsisDir, setupName), join(out, SETUP));
+copyFileSync(apkPath, join(out, APK));
+
+const tag = `v${version}`;
+const fileUrl = (name) => `https://github.com/${REPO}/releases/download/${tag}/${name}`;
+writeFileSync(
+  join(out, 'latest.json'),
+  JSON.stringify(
+    {
+      version,
+      notes: notes || null,
+      pub_date: new Date().toISOString(),
+      platforms: {
+        'windows-x86_64': { signature, url: fileUrl(SETUP) },
+        // Tauri's updater rejects the whole file if any entry lacks `signature`;
+        // Android checks the APK by its sha256 (and Android's own signing) instead.
+        android: { url: fileUrl(APK), sha256: apkSha, signature: '' },
+      },
+    },
+    null,
+    2,
+  ) + '\n',
+);
 
 // --- Publish ---------------------------------------------------------------------
 
-console.log(`\n— Uploading to ${REPO}…`);
-const tag = `v${version}`;
-gh(['release', 'create', tag, exe, apk, '--repo', REPO, '--title', version, '--notes', notes || `Version ${version}`]);
-const assets = JSON.parse(gh(['api', `repos/${REPO}/releases/tags/${tag}`])).assets;
-const assetUrl = (name) => assets.find((a) => a.name === name)?.url ?? fail(`Uploaded asset ${name} not found`);
+if (!repoExists) {
+  console.log(`\nCreating public repo ${REPO}…`);
+  gh(['repo', 'create', REPO, '--public', '--description', 'Free Game Review for Windows and Android: downloads']);
+}
+// The repo's front page, kept in sync with scripts/releases-readme.md.
+const readme = readFileSync(join(root, 'scripts', 'releases-readme.md'));
+let readmeSha;
+try {
+  const current = JSON.parse(gh(['api', `repos/${REPO}/contents/README.md`]));
+  readmeSha = current.sha;
+  if (Buffer.from(current.content, 'base64').equals(readme)) readmeSha = 'same';
+} catch {
+  // No README yet (new repo).
+}
+if (readmeSha !== 'same') {
+  const body = { message: 'Update README', content: readme.toString('base64'), ...(readmeSha && { sha: readmeSha }) };
+  gh(['api', '-X', 'PUT', `repos/${REPO}/contents/README.md`, '--input', '-'], JSON.stringify(body));
+}
 
-const manifest = {
-  version,
-  notes: notes || null,
-  pub_date: new Date().toISOString(),
-  platforms: {
-    'windows-x86_64': { signature, url: assetUrl(`FreeGameReview-${version}-setup.exe`) },
-    android: { url: assetUrl(`FreeGameReview-${version}.apk`), sha256: apkSha },
-  },
-};
-const body = {
-  message: `Release ${version}`,
-  content: Buffer.from(JSON.stringify(manifest, null, 2) + '\n').toString('base64'),
-  ...(manifestSha && { sha: manifestSha }),
-};
-gh(['api', '-X', 'PUT', `repos/${REPO}/contents/latest.json`, '--input', '-'], JSON.stringify(body));
+console.log(`\n— Publishing ${tag} to ${REPO}…`);
+gh([
+  'release', 'create', tag,
+  join(out, SETUP), join(out, APK), join(out, 'latest.json'),
+  '--repo', REPO,
+  '--title', `Free Game Review ${version}`,
+  '--notes', notes || `Version ${version}`,
+  '--latest',
+]);
 
-// Check the exact path installed apps take, with their key: manifest, then the installer.
-const appHeaders = { Authorization: `token ${token}` };
-const live = await fetch(`https://raw.githubusercontent.com/${REPO}/main/latest.json?t=${Date.now()}`, { headers: appHeaders });
-if (!live.ok) fail(`Installed apps can't read latest.json (HTTP ${live.status}).`);
-const download = await fetch(manifest.platforms['windows-x86_64'].url, {
-  headers: { ...appHeaders, Accept: 'application/octet-stream' },
-});
-await download.body?.cancel();
-if (!download.ok) fail(`Installed apps can't download the installer (HTTP ${download.status}).`);
+// Check what installed apps and new users will actually get.
+const live = await fetch(`${latestUrl('latest.json')}?t=${Date.now()}`);
+if (!live.ok || (await live.json()).version !== version) fail('latest.json for the new release is not reachable.');
+for (const name of [SETUP, APK]) {
+  const res = await fetch(latestUrl(name), { method: 'HEAD' });
+  if (!res.ok) fail(`${name} is not downloadable (HTTP ${res.status}).`);
+}
 
 console.log(`\n✓ Released ${version}. Installed apps will offer it shortly.`);
-console.log(`  Files to send to someone new: ${out}`);
+console.log(`  Share: https://github.com/${REPO}/releases/latest`);
+console.log(`  Files: ${out}`);
 console.log('  Commit the version bump in package.json and Cargo.toml when you’re ready.');

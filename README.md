@@ -8,49 +8,22 @@ The app is built with [Tauri](https://tauri.app): a Rust core runs Stockfish nat
 CPU cores, remembers your settings and reviewed games, talks to chess.com and installs updates.
 The screens are the React UI in `src/`.
 
-## Installing
+## Downloads and updates
 
-Send people the files from `releases/<version>/` (made by the release script below):
+The code lives in this private repo. Installers are published as releases of the **public**
+repo [Luka-kp/free-game-review-releases](https://github.com/Luka-kp/free-game-review-releases),
+which holds only the installers and its front page (`scripts/releases-readme.md`). Links to share:
 
-- **Windows:** `FreeGameReview-<version>-setup.exe`. It installs for the current user, no admin
-  needed. The installer isn't code-signed, so Windows SmartScreen shows "Windows protected your
-  PC" the first time: click **More info → Run anyway**.
-- **Android:** `FreeGameReview-<version>.apk`. Opening it asks to allow installing apps from
-  that source (the browser or file manager) once.
+- Page: https://github.com/Luka-kp/free-game-review-releases/releases/latest
+- Windows: https://github.com/Luka-kp/free-game-review-releases/releases/latest/download/FreeGameReview-setup.exe
+- Android: https://github.com/Luka-kp/free-game-review-releases/releases/latest/download/FreeGameReview.apk
 
-After that, the app updates itself: it checks a few seconds after starting and every 6 hours.
-On Windows, **Update now** downloads, installs and restarts. On Android, Android always asks
-the user to tap **Install**.
+Each release also carries `latest.json`, which installed apps check a few seconds after starting
+and every 6 hours. On Windows, **Update now** downloads, installs and restarts; on Android,
+Android always asks the user to tap **Install**. Dev builds never update themselves.
 
-## Updates are private
-
-Releases go to the private repo **Luka-kp/free-game-review-updates**, not this one. Its
-`latest.json` names the newest version and where the installer and APK are. The app reads it
-with a fine-grained GitHub key that can only *read* that one repo; the key is built into
-release builds. Anyone who has the app could dig that key out, but it only gives access to the
-installers they already have.
-
-### One-time setup on the release PC
-
-1. Install the GitHub CLI (`winget install GitHub.cli`) and log in: `gh auth login`.
-2. Create the app's read-only key at GitHub → Settings → Developer settings → Fine-grained
-   tokens → **Generate new token**:
-   - Repository access: **Only select repositories** → `free-game-review-updates`
-     (create the private repo first, or let the release script create it, then come back).
-   - Permissions: **Contents: Read-only**. Nothing else.
-   - Expiration: the longest you're comfortable with. When it expires, installed apps stop
-     seeing updates, so ship a release with a fresh key before then.
-3. Save the token in `C:\Users\<you>\.free-game-review\update-token.txt`.
-
-That folder also holds the signing keys, created on this PC. **Back it up.** Without
-`updater.key`, installed Windows apps won't accept new updates; without
-`android-release.jks`, Android refuses to install an update over the existing app.
-
-| File | What it is |
-| --- | --- |
-| `updater.key` / `.pub` | Signs Windows updates; the public half is in `tauri.conf.json` |
-| `android-release.jks`, `android-signing.properties` | Signs the Android APK |
-| `update-token.txt` | The app's read-only key for the updates repo |
+The Windows installer isn't code-signed, so SmartScreen shows "Windows protected your PC" the
+first time: **More info → Run anyway**.
 
 ### Publishing a new version
 
@@ -58,8 +31,22 @@ That folder also holds the signing keys, created on this PC. **Back it up.** Wit
 npm run release -- 1.0.1 "Faster reviews and a new board theme"
 ```
 
-This bumps the version, builds the Windows installer and the Android APK, uploads both to
-the updates repo and points `latest.json` at them. Commit the version bump afterwards.
+This bumps the version, builds the Windows installer and the Android APK, publishes them with
+`latest.json` as a new release, and checks the download links work. The files also land in
+`releases/<version>/`. Commit the version bump afterwards. Needs the GitHub CLI logged in
+(`gh auth login`).
+
+### Signing keys: back them up
+
+`C:\Users\<you>\.free-game-review` holds the signing keys, created on this PC and never
+committed. **Back it up.** Without `updater.key`, installed Windows apps won't accept new
+updates; without `android-release.jks`, Android refuses to install an update over the
+existing app.
+
+| File | What it is |
+| --- | --- |
+| `updater.key` / `.pub` | Signs Windows updates; the public half is in `tauri.conf.json` |
+| `android-release.jks`, `android-signing.properties` | Signs the Android APK |
 
 ## Developing
 
@@ -73,8 +60,6 @@ npm run app          # desktop app with hot reload
 npm run android      # on a connected phone (USB debugging on)
 npm run dev          # just the UI in a browser, using the slower WebAssembly engine
 ```
-
-Dev builds never update themselves (they don't have the key).
 
 ### Browser button
 
@@ -137,11 +122,12 @@ src-tauri/src/        the Rust core
   engine.rs           Stockfish processes over UCI: review pool + live analysis
   store.rs            settings and analysed games in the app data folder
   net.rs              chess.com API
-  update.rs           private auto-updates (Windows installer / Android APK)
+  update.rs           auto-updates from the public releases repo (Windows / Android)
   mobile.rs           Android bridge to FgrPlugin.kt (engine folder, APK installer)
 src-tauri/gen/android Android project (FgrPlugin.kt, signing, packaging)
 scripts/setup.mjs     runs on npm install: web engine, opening book, native engines
 scripts/release.mjs   builds and publishes a new version
+scripts/releases-readme.md  front page of the public releases repo
 ```
 
 ## Credits

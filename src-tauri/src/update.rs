@@ -1,7 +1,8 @@
-// Private auto-updates. New versions are published to a private GitHub repo
-// (see scripts/release.mjs): its latest.json says which version is newest and
-// where the Windows installer and Android APK are. The app reads it with a
-// read-only key that can only see that one repo.
+// Auto-updates. New versions are published as releases of the public repo
+// Luka-kp/free-game-review-releases (see scripts/release.mjs); each release
+// carries the Windows installer, the Android APK and latest.json, which says
+// which version is newest and where its files are. The code itself stays in
+// the private repo.
 //
 // Windows: Tauri's updater downloads the signed installer, installs it and
 // restarts. Android: the APK is downloaded and checked here, then handed to
@@ -11,14 +12,13 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
-pub const REPO: &str = "Luka-kp/free-game-review-updates";
-const TOKEN: Option<&str> = option_env!("FGR_UPDATE_TOKEN");
+pub const REPO: &str = "Luka-kp/free-game-review-releases";
 
 fn manifest_url() -> String {
     // FGR_UPDATE_URL points a test build at a local stand-in server instead.
     match option_env!("FGR_UPDATE_URL") {
         Some(url) => url.to_string(),
-        None => format!("https://raw.githubusercontent.com/{REPO}/main/latest.json"),
+        None => format!("https://github.com/{REPO}/releases/latest/download/latest.json"),
     }
 }
 
@@ -43,18 +43,20 @@ type PendingUpdate = tauri_plugin_updater::Update;
 #[cfg(mobile)]
 type PendingUpdate = android::ApkUpdate;
 
-/// Whether this build can update itself (release builds made with the key).
+/// Release builds update themselves; dev builds (`npm run app`) don't.
 #[tauri::command]
 pub fn update_supported() -> bool {
-    TOKEN.is_some()
+    !cfg!(debug_assertions)
 }
 
 #[tauri::command]
 pub async fn update_check(app: AppHandle, pending: State<'_, Pending>) -> Result<Option<UpdateInfo>, String> {
-    let Some(token) = TOKEN else { return Ok(None) };
-    let found = check(&app, token).await.map_err(|e| {
+    if !update_supported() {
+        return Ok(None);
+    }
+    let found = check(&app).await.map_err(|e| {
         log::warn!("update check failed: {e}");
-        "Couldn't check for updates. Check your internet connection.".to_string()
+        format!("Couldn't check for updates ({e}).")
     })?;
     let info = found.as_ref().map(|(info, _)| info.clone());
     *pending.0.lock().unwrap() = found.map(|(_, update)| update);
@@ -78,12 +80,11 @@ pub async fn update_install(
 // --- Windows / desktop -------------------------------------------------------
 
 #[cfg(desktop)]
-async fn check(app: &AppHandle, token: &str) -> Result<Option<(UpdateInfo, PendingUpdate)>, String> {
+async fn check(app: &AppHandle) -> Result<Option<(UpdateInfo, PendingUpdate)>, String> {
     use tauri_plugin_updater::UpdaterExt;
     let updater = app
         .updater_builder()
         .endpoints(vec![manifest_url().parse().map_err(|e| format!("{e}"))?])
-        .and_then(|b| b.header("Authorization", format!("token {token}")))
         .and_then(|b| b.timeout(std::time::Duration::from_secs(300)).build())
         .map_err(|e| e.to_string())?;
     let update = updater.check().await.map_err(|e| e.to_string())?;
@@ -114,8 +115,8 @@ async fn install(app: &AppHandle, update: PendingUpdate, on_progress: Channel<Pr
 // --- Android -----------------------------------------------------------------
 
 #[cfg(mobile)]
-async fn check(app: &AppHandle, token: &str) -> Result<Option<(UpdateInfo, PendingUpdate)>, String> {
-    android::check(app, token).await
+async fn check(app: &AppHandle) -> Result<Option<(UpdateInfo, PendingUpdate)>, String> {
+    android::check(app).await
 }
 
 #[cfg(mobile)]
@@ -151,15 +152,11 @@ mod android {
         sha256: String,
     }
 
-    fn get(app: &AppHandle, url: &str, token: &str) -> reqwest::RequestBuilder {
-        app.state::<Http>()
+    pub async fn check(app: &AppHandle) -> Result<Option<(UpdateInfo, ApkUpdate)>, String> {
+        let res = app
+            .state::<Http>()
             .client
-            .get(url)
-            .header("Authorization", format!("token {token}"))
-    }
-
-    pub async fn check(app: &AppHandle, token: &str) -> Result<Option<(UpdateInfo, ApkUpdate)>, String> {
-        let res = get(app, &manifest_url(), token)
+            .get(manifest_url())
             .timeout(std::time::Duration::from_secs(30))
             .send()
             .await
@@ -184,7 +181,6 @@ mod android {
     }
 
     pub async fn install(app: &AppHandle, update: ApkUpdate, on_progress: Channel<Progress>) -> Result<(), String> {
-        let token = TOKEN.ok_or("updates are off")?;
         let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("updates");
         tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
         let path = dir.join("update.apk");
@@ -198,11 +194,7 @@ mod android {
             }
         }
 
-        let res = get(app, &update.url, token)
-            .header("Accept", "application/octet-stream")
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+        let res = app.state::<Http>().client.get(&update.url).send().await.map_err(|e| e.to_string())?;
         if !res.status().is_success() {
             return Err(format!("download failed: HTTP {}", res.status()));
         }
