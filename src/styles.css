@@ -236,6 +236,19 @@ textarea::placeholder {
 .search button {
   flex: none;
 }
+.search .refresh {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.refresh.spinning .icon {
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 
 .games-head {
   display: flex;
@@ -1192,6 +1205,13 @@ cg-board square.last-move {
     width: 28px;
     height: 28px;
   }
+  /* Phones: the refresh button is just its icon. */
+  .search .refresh {
+    padding: 0 12px;
+  }
+  .search .refresh span {
+    display: none;
+  }
   .game {
     grid-template-columns: 32px minmax(0, 1fr) 64px;
     gap: 12px;
@@ -1303,6 +1323,7 @@ cg-board square.last-move {
   }
   .sheet-backdrop {
     place-items: end stretch;
+    align-content: end;
     padding: 0;
   }
   .sheet {

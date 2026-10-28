@@ -56,6 +56,7 @@ export function GamePicker({ summaries, error: pageError, onReview }: Props) {
   const [games, setGames] = useState<ChessComGame[]>([]);
   const [loadedFor, setLoadedFor] = useState('');
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<(typeof TIME_CLASSES)[number]>('all');
   const [pgn, setPgn] = useState('');
@@ -80,29 +81,53 @@ export function GamePicker({ summaries, error: pageError, onReview }: Props) {
     return { found, used: i, allFailed: failed === i && i > 0 };
   };
 
-  const loadGames = async (e?: React.FormEvent) => {
+  /** Load a player's games. A refresh keeps the list on screen while it
+   *  reloads as many games as are showing, so new games appear at the top. */
+  const loadGames = async (e?: React.FormEvent, refresh = false) => {
     e?.preventDefault();
-    const u = username.trim();
+    const u = (refresh ? loadedFor : username).trim();
     if (!u) return;
     setLoading(true);
+    setRefreshing(refresh);
     setError('');
-    setGames([]);
+    if (!refresh) setGames([]);
     try {
       const months = await fetchArchives(u);
       save('fgr:username', u);
-      const { found, used, allFailed } = await loadMonths(months, 25);
+      const { found, used, allFailed } = await loadMonths(months, refresh ? Math.max(25, games.length) : 25);
       setArchives(months);
       setMonthsLoaded(used);
       setGames(found);
       setLoadedFor(u);
+      lastLoaded.current = Date.now();
       if (allFailed) setError('chess.com isn’t sending games right now. Try again in a minute.');
       else if (found.length === 0) setError(`${u} has no finished standard chess games yet.`);
     } catch (err) {
       setError((err as Error).message || 'Could not reach chess.com.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
+  const refresh = () => void loadGames(undefined, true);
+
+  // Coming back to the app (e.g. after playing on chess.com) refreshes the
+  // list by itself, at most every two minutes.
+  const lastLoaded = useRef(0);
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState !== 'visible' || !lastLoaded.current) return;
+      if (Date.now() - lastLoaded.current > 2 * 60 * 1000) refreshRef.current();
+    };
+    document.addEventListener('visibilitychange', onShow);
+    window.addEventListener('focus', onShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onShow);
+      window.removeEventListener('focus', onShow);
+    };
+  }, []);
 
   const loadOlder = async () => {
     if (monthsLoaded >= archives.length) return;
@@ -164,6 +189,7 @@ export function GamePicker({ summaries, error: pageError, onReview }: Props) {
   const me = loadedFor.toLowerCase();
   const classes = TIME_CLASSES.filter((t) => t === 'all' || games.some((g) => g.time_class === t));
   const shownError = pageError || error;
+  const canRefresh = !!loadedFor && loadedFor.toLowerCase() === username.trim().toLowerCase();
 
   return (
     <main className="home">
@@ -194,8 +220,21 @@ export function GamePicker({ summaries, error: pageError, onReview }: Props) {
           autoFocus={!username}
         />
         <button className="primary" disabled={loading || !username.trim()}>
-          {loading && games.length === 0 ? 'Loading…' : 'Load games'}
+          {loading && !refreshing ? 'Loading…' : 'Load games'}
         </button>
+        {canRefresh && (
+          <button
+            type="button"
+            className={`refresh ${refreshing ? 'spinning' : ''}`}
+            onClick={refresh}
+            disabled={loading}
+            title="Check chess.com for your newest games"
+            aria-label="Refresh games"
+          >
+            <Icon name="refresh" />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+          </button>
+        )}
       </form>
 
       {shownError && <div className="error">{shownError}</div>}

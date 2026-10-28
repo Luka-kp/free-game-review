@@ -24,16 +24,21 @@ pub fn run() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
 
+    // Opening a second copy (e.g. from the browser button) focuses this one
+    // instead. Not in dev builds, which would otherwise hand over to an
+    // installed copy that's already open.
+    #[cfg(all(desktop, not(debug_assertions)))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }));
+    }
     #[cfg(desktop)]
     {
-        // Opening a second copy (e.g. from the browser button) focuses this one instead.
         builder = builder
-            .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
-            }))
             .plugin(tauri_plugin_deep_link::init())
             .plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -47,6 +52,10 @@ pub fn run() {
         .manage(update::Pending::default())
         .manage(LaunchUrl::default())
         .setup(|app| {
+            #[cfg(debug_assertions)]
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_title("Free Game Review (test version)");
+            }
             let data = app.path().app_data_dir()?;
             app.manage(store::Store::open(data));
             app.manage(net::Http::new(&app.package_info().version.to_string()));

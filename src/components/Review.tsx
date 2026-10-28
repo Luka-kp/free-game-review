@@ -168,7 +168,9 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
+      // Leave keys to fields that use them (text, and the volume slider when
+      // reached by keyboard); checkboxes and buttons don't need arrows.
+      if ((e.target as HTMLElement).closest('textarea, select, input:not([type=checkbox]):not([type=radio])')) return;
       if (e.key === 'ArrowLeft') {
         if (mode.kind === 'explore') {
           setMode(mode.ucis.length > 1 ? { ...mode, ucis: mode.ucis.slice(0, -1) } : { kind: 'review' });
@@ -488,8 +490,12 @@ function SoundControl({ compact = false }: { compact?: boolean }) {
         title={`Volume ${Math.round(level * 100)}%`}
         aria-label="Move sound volume"
         onChange={(e) => change(Number(e.target.value))}
-        // Let the user hear the new level when they let go.
-        onPointerUp={() => play('move')}
+        // Let the user hear the new level when they let go, and hand the
+        // keyboard back to the game so the arrow keys step through moves again.
+        onPointerUp={(e) => {
+          play('move');
+          e.currentTarget.blur();
+        }}
         onKeyUp={() => play('move')}
       />
     </div>
