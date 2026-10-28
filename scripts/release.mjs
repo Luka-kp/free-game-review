@@ -206,11 +206,22 @@ gh([
   '--latest',
 ]);
 
-// Check what installed apps and new users will actually get.
-const live = await fetch(`${latestUrl('latest.json')}?t=${Date.now()}`);
+// Check what installed apps and new users will actually get. The release is
+// already out by now, so retry a dropped connection rather than failing on it.
+async function fetchRetry(url, init) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (e) {
+      if (attempt === 4) throw e;
+      await new Promise((r) => setTimeout(r, 3000 * attempt));
+    }
+  }
+}
+const live = await fetchRetry(`${latestUrl('latest.json')}?t=${Date.now()}`);
 if (!live.ok || (await live.json()).version !== version) fail('latest.json for the new release is not reachable.');
 for (const name of [SETUP, APK]) {
-  const res = await fetch(latestUrl(name), { method: 'HEAD' });
+  const res = await fetchRetry(latestUrl(name), { method: 'HEAD' });
   if (!res.ok) fail(`${name} is not downloadable (HTTP ${res.status}).`);
 }
 

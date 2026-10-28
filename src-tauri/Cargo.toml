@@ -1,6 +1,6 @@
 [package]
 name = "free-game-review"
-version = "1.0.0"
+version = "1.0.1"
 description = "Free chess.com-style game review with Stockfish"
 authors = ["Luka_kp"]
 edition = "2024"
