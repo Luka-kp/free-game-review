@@ -103,13 +103,35 @@ export function whiteWinChance(score: Score): number {
   return 1 / (1 + Math.exp(-0.00368208 * cp));
 }
 
-/** Per-move accuracy from the mover's win chance (0..1) before and after.
- *  Lichess's curve shape, but steeper: fitted so the game average lands close
- *  to chess.com's accuracy numbers (lichess's own constant is 0.0435). */
-function moveAccuracy(winBefore: number, winAfter: number): number {
+/** How much a player of this rating gets out of an advantage, as a scale on the
+ *  win-chance curve. chess.com's expected points depend on rating: being a
+ *  piece up is close to decisive for a master and far from it for a beginner,
+ *  so the same engine swing costs a lower-rated player fewer expected points.
+ *  chess.com doesn't publish its curve. The low end is fitted to a chess.com
+ *  review of a 100-move game between ~700-rated players (Stockfish 19's +5
+ *  is worth about 70% there); the slope towards stronger players is a guess. */
+export function ratingScale(rating?: number): number {
+  const r = rating && rating > 0 ? rating : 1500;
+  return Math.max(0.42, Math.min(0.85, 0.46 + (r - 700) * 0.00026));
+}
+
+/** White's expected points (0..1) as chess.com-style reviews see them at a rating. */
+export function ratedWhiteWin(score: Score, scale: number, cap = 1000): number {
+  const cp = Math.max(-cap, Math.min(cap, score.cp));
+  return 1 / (1 + Math.exp(-0.00368208 * scale * cp));
+}
+
+/** Per-move accuracy from the mover's expected points (0..1) before and
+ *  after, at their rating (`scale`, see ratingScale). Lichess's curve shape
+ *  with a steeper constant, fitted against chess.com's own accuracy for 24
+ *  games between ~700-rated players: 3.8 points off on average, where the
+ *  rating-blind version was 11 too high. Towards strong players the constant
+ *  eases back to roughly what that version did. */
+function moveAccuracy(winBefore: number, winAfter: number, scale: number): number {
   if (winAfter >= winBefore) return 100;
   const diff = (winBefore - winAfter) * 100;
-  const raw = 103.1668100711649 * Math.exp(-0.085 * diff) - 3.166924740191411;
+  const k = 0.25 - (scale - 0.46) * 0.385;
+  const raw = 103.1668100711649 * Math.exp(-k * diff) - 3.166924740191411;
   return Math.max(0, Math.min(100, raw));
 }
 
@@ -132,6 +154,13 @@ function byLoss(loss: number): Classification {
   if (loss < 0.1) return 'inaccuracy';
   if (loss < 0.2) return 'mistake';
   return 'blunder';
+}
+
+/** How much worse (in win chance) the second-best move must be for the best
+ *  one to be Great: 0.2 for strong players, down to 0.12 for beginners, with
+ *  whom chess.com is more generous. */
+function greatGap(scale: number): number {
+  return Math.max(0.12, Math.min(0.2, 0.12 + (scale - 0.46) * 0.24));
 }
 
 /** For each of the waiting side's pieces (not pawns) the side to move can
@@ -193,6 +222,14 @@ function capturedValue(move: Move): number {
 
 const uciOf = (m: Move) => m.from + m.to + (m.promotion ?? '');
 
+function uciToMove(fen: string, uci: string): Move | null {
+  try {
+    return new Chess(fen).move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+  } catch {
+    return null;
+  }
+}
+
 export function uciToSan(fen: string, uci: string[], max = 99): string[] {
   const chess = new Chess(fen);
   const out: string[] = [];
@@ -210,6 +247,23 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
   const fens = positionFens(game);
   const whiteWin = evals.map((e) => whiteWinChance(e.score));
   const moverWin = (i: number, color: 'w' | 'b') => (color === 'w' ? whiteWin[i] : 1 - whiteWin[i]);
+  // Good / Inaccuracy / Mistake / Blunder are judged on expected points at the
+  // mover's own rating; accuracy and the special labels use the standard curve.
+  const scale = {
+    w: ratingScale(Number(game.headers.WhiteElo)),
+    b: ratingScale(Number(game.headers.BlackElo)),
+  };
+  const ratedWin = (score: Score, color: 'w' | 'b') => {
+    const w = ratedWhiteWin(score, scale[color]);
+    return color === 'w' ? w : 1 - w;
+  };
+  // Accuracy lets won positions count for longer (cap 1500) than the labels do.
+  const accWin = (score: Score, color: 'w' | 'b') => {
+    const w = ratedWhiteWin(score, scale[color], 1500);
+    return color === 'w' ? w : 1 - w;
+  };
+  const ratedLoss = (i: number, color: 'w' | 'b') =>
+    Math.max(0, ratedWin(evals[i].score, color) - ratedWin(evals[i + 1].score, color));
 
   let inBook = true;
   let opening: string | undefined;
@@ -233,12 +287,12 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
     return {
       ply: i + 1,
       move,
-      classification: inBook ? 'book' : isBest ? 'best' : byLoss(loss),
+      classification: inBook ? 'book' : isBest ? 'best' : byLoss(ratedLoss(i, move.color)),
       loss,
       winBefore,
       winAfter,
       scoreAfter: evals[i + 1].score,
-      accuracy: moveAccuracy(winBefore, winAfter),
+      accuracy: moveAccuracy(accWin(before.score, move.color), accWin(evals[i + 1].score, move.color), scale[move.color]),
       best,
       clock: game.clocks[i],
     };
@@ -270,39 +324,56 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
       return;
     }
 
-    // Great: the only good move — every alternative would be a blunder and would
-    // no longer leave you clearly winning. Obvious moves don't count: captures,
-    // check evasions, mates, promotions, and moving an attacked piece to safety.
+    const color = r.move.color;
+    const prev = moves[i - 1];
+    const prevMove = game.moves[i - 1];
+    const lostNow = ratedLoss(i, color);
+    const lostByOpponent = prev && prev.classification !== 'book' ? ratedLoss(i - 1, prev.move.color) : 0;
+
+    // Great, as chess.com hands it out at club level: the best move, when it is
+    // either the only good one (the runner-up gives away a real share of the
+    // game and no longer leaves you clearly winning) or the one clearly best
+    // way to take a piece the opponent's mistake left hanging. Trading back, mating,
+    // promoting, saving an attacked piece and near-forced check escapes are
+    // too obvious to count.
+    const recapture = !!r.move.captured && !!prevMove?.captured && prevMove.to === r.move.to;
+    const inCheck = new Chess(r.move.before).inCheck();
+    const onlyGood =
+      secondWin !== undefined && r.winBefore - secondWin >= greatGap(scale[color]) && secondWin < 0.7;
+    const punishes =
+      second !== undefined &&
+      lostByOpponent >= 0.1 &&
+      !!r.move.captured &&
+      r.move.captured !== 'p' &&
+      ratedWin(before.lines[0].score, color) - ratedWin(second.score, color) >= 0.03;
     if (
       r.classification === 'best' &&
-      secondWin !== undefined &&
-      r.winBefore - secondWin >= 0.2 &&
-      secondWin < 0.7 &&
+      (onlyGood || punishes) &&
       !r.move.san.includes('#') &&
-      !r.move.captured &&
+      !recapture &&
       !r.move.isPromotion() &&
-      !new Chess(r.move.before).inCheck() &&
+      !(inCheck && legal <= 2) &&
       !isEscape(r.move)
     ) {
       r.classification = 'great';
       return;
     }
 
-    // Miss: the opponent's mistake handed you a winning position and you let it
-    // go — without ending up losing, or worse than before their mistake
-    // (those are plain mistakes/blunders).
-    const prev = moves[i - 1];
-    if (
-      prev &&
-      r.loss >= 0.1 &&
-      prev.loss >= 0.1 &&
-      prev.classification !== 'book' &&
+    // Miss: a chance went begging. Either the best move was a capture or a
+    // mate you had at least an equal game to play for, or the opponent's
+    // mistake handed you a winning position and you let it go without ending
+    // up losing or worse than before their mistake. Anything else that costs
+    // this much is a plain mistake or blunder.
+    const bestUci = before.lines[0]?.move;
+    const bestMove = bestUci ? uciToMove(r.move.before, bestUci) : null;
+    const bestWinsSomething = !!bestMove && (!!bestMove.captured || ((before.lines[0].score.mate ?? 0) !== 0 && r.winBefore > 0.5));
+    const tacticMissed = bestWinsSomething && r.winBefore >= 0.5;
+    const giftMissed =
+      lostByOpponent >= 0.1 &&
       r.winBefore >= 0.7 &&
       r.winAfter >= 0.3 &&
-      r.winAfter >= moverWin(i - 1, r.move.color) - 0.02
-    ) {
-      r.classification = 'miss';
-    }
+      r.winAfter >= moverWin(i - 1, color) - 0.02;
+    if (lostNow >= 0.1 && (tacticMissed || giftMissed)) r.classification = 'miss';
   });
 
   const empty = () => Object.fromEntries(CLASSIFICATIONS.map((c) => [c, 0])) as Record<Classification, number>;
@@ -310,6 +381,37 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
   for (const r of moves) counts[r.move.color][r.classification]++;
 
   return { moves, whiteWin, accuracy: gameAccuracy(moves), counts, opening };
+}
+
+// --- Material ---------------------------------------------------------------
+
+const START_COUNT: Record<PieceSymbol, number> = { p: 8, n: 2, b: 2, r: 2, q: 1, k: 1 };
+const CAPTURE_ORDER: PieceSymbol[] = ['p', 'n', 'b', 'r', 'q'];
+
+export interface SideMaterial {
+  /** Enemy pieces this side has taken, weakest first. */
+  captured: PieceSymbol[];
+  /** Points ahead on the board (0 when level or behind). */
+  lead: number;
+}
+
+/** What each side has captured and who is ahead, read off the position. */
+export function material(fen: string): { w: SideMaterial; b: SideMaterial } {
+  const count = { w: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 }, b: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 } };
+  for (const ch of fen.split(' ')[0]) {
+    const type = ch.toLowerCase() as PieceSymbol;
+    if (type in START_COUNT) count[ch === type ? 'b' : 'w'][type]++;
+  }
+  const points = (c: 'w' | 'b') => CAPTURE_ORDER.reduce((sum, t) => sum + count[c][t] * VALUE[t], 0);
+  const diff = points('w') - points('b');
+  const side = (c: 'w' | 'b'): SideMaterial => {
+    const them = count[c === 'w' ? 'b' : 'w'];
+    return {
+      captured: CAPTURE_ORDER.flatMap((t) => Array<PieceSymbol>(Math.max(0, START_COUNT[t] - them[t])).fill(t)),
+      lead: Math.max(0, c === 'w' ? diff : -diff),
+    };
+  };
+  return { w: side('w'), b: side('b') };
 }
 
 export function formatScore(score: Score): string {

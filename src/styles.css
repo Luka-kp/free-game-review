@@ -529,8 +529,8 @@ textarea::placeholder {
 /* --- Review layout ------------------------------------------------------------ */
 
 .review {
-  /* Board + two player bars (80px) + padding (28px) fill the window height. */
-  --board: min(calc(100vh - 112px), calc(100vw - var(--panel-w) - 84px));
+  /* Board + two player bars (104px) + padding (28px) fill the window height. */
+  --board: min(calc(100vh - 136px), calc(100vw - var(--panel-w) - 84px));
   display: flex;
   gap: 20px;
   padding: 14px 18px;
@@ -560,11 +560,77 @@ textarea::placeholder {
 .player {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   padding-left: 30px;
-  height: 34px;
+  height: 46px;
   font-weight: 700;
   min-width: 0;
+}
+.player-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--r-sm);
+  font: 800 17px/1 var(--font-display);
+}
+.player-avatar.w {
+  background: #f1f1f1;
+  color: #1f1e1c;
+}
+.player-avatar.b {
+  background: #0e0d0c;
+  color: #f1eee9;
+  box-shadow: inset 0 0 0 1px #4b4844;
+}
+.player-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+}
+.player-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.2;
+}
+/* Captured pieces under the name, like chess.com: same pieces overlap. */
+.captured {
+  display: flex;
+  align-items: center;
+  height: 18px;
+}
+.captured .cg-wrap {
+  display: flex;
+}
+.player .captured piece {
+  position: static;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: -3px;
+  will-change: auto;
+}
+.player .captured piece:first-child {
+  margin-left: -2px;
+}
+.player .captured piece.same {
+  margin-left: -11px;
+}
+/* Black pieces need an outline to show on the dark background. */
+.player .captured piece.black {
+  filter: drop-shadow(0 0 0.5px #fff) drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.7));
+}
+.captured .lead {
+  margin-left: 5px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 .player-name {
   overflow: hidden;
@@ -655,7 +721,7 @@ cg-board square.last-move {
 
 .panel {
   width: var(--panel-w);
-  height: calc(var(--board) + 80px);
+  height: calc(var(--board) + 104px);
   background: var(--surface);
   border-radius: var(--r-lg);
   display: flex;
@@ -998,7 +1064,7 @@ cg-board square.last-move {
 
 .nav {
   display: grid;
-  grid-template-columns: repeat(5, 1fr) 1.7fr;
+  grid-template-columns: repeat(4, 1fr) 1.5fr 0.9fr 1.8fr;
   gap: 6px;
   padding: 10px 12px 12px;
   flex: none;
@@ -1013,6 +1079,23 @@ cg-board square.last-move {
 }
 .nav .step.main {
   color: #fff;
+}
+.nav .best-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--green);
+  color: #fff;
+  font-weight: 800;
+  box-shadow: inset 0 -3px 0 var(--green-deep);
+}
+.nav .best-btn:hover:not(:disabled) {
+  background: var(--green-hi);
+}
+.nav .best-btn .badge svg circle {
+  fill: rgba(0, 0, 0, 0.18);
+  stroke: none;
 }
 .sound {
   display: flex;
@@ -1259,7 +1342,11 @@ cg-board square.last-move {
   }
   .player {
     padding: 0 12px;
-    height: 40px;
+    height: 48px;
+  }
+  .player-avatar {
+    width: 34px;
+    height: 34px;
   }
   .evalbar {
     width: 100%;
@@ -1302,7 +1389,7 @@ cg-board square.last-move {
     right: 0;
     bottom: 0;
     z-index: 6;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, 1fr) 1.4fr;
     padding: 8px 10px calc(8px + var(--safe-bottom));
     background: var(--surface);
     box-shadow: 0 -1px 0 var(--line);

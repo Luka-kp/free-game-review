@@ -9,6 +9,7 @@ import { liveEngine, type EngineLine, type Score } from '../lib/engine';
 import {
   buildReview,
   formatScore,
+  material,
   positionFens,
   terminalEval,
   uciToSan,
@@ -35,6 +36,8 @@ interface Props {
   initialOrientation: 'white' | 'black';
   onBack: () => void;
 }
+
+const PIECE_NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' } as const;
 
 const sq = (uci: string) => [uci.slice(0, 2), uci.slice(2, 4)] as [Key, Key];
 const uciOf = (m: Move) => m.from + m.to + (m.promotion ?? '');
@@ -134,6 +137,21 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     return () => engine.cancelAll();
   }, [mode.kind, fen]);
 
+  // --- Best move button: plays the engine's choice on the board -----------------
+  const bestUci =
+    mode.kind === 'review'
+      ? evals[ply]?.lines[0]?.move
+      : mode.kind === 'explore'
+        ? live?.fen === fen
+          ? live.lines[0]?.move
+          : undefined
+        : mode.status === 'waiting' || mode.status === 'revealed'
+          ? retryMove?.best?.uci
+          : undefined;
+  const playBest = () => {
+    if (bestUci) onBoardMove(bestUci);
+  };
+
   // --- Navigation ------------------------------------------------------------
   const flip = () => setOrientation((o) => (o === 'white' ? 'black' : 'white'));
 
@@ -180,12 +198,14 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       else if (e.key === 'End') go(n);
       else if (e.key === 'Escape') go(ply);
       else if (e.key === 'f') flip();
+      else if (e.key === 'b' && !e.ctrlKey && !e.metaKey && !e.altKey) playBest();
       else return;
       e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mode, ply, n, go]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- playBest follows bestUci
+  }, [mode, ply, n, go, bestUci]);
 
   // --- Moves made on the board -------------------------------------------------
   const onBoardMove = (uci: string) => {
@@ -196,6 +216,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     } else if (mode.kind === 'explore') {
       setMode({ ...mode, ucis: [...mode.ucis, uci] });
     } else if (mode.kind === 'retry' && retryMove) {
+      setTab('moves');
       checkRetry(mode.ply, uci);
     }
   };
@@ -262,6 +283,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
 
   // --- Players ---------------------------------------------------------------
   const h = game.headers;
+  const mat = material(fen);
   const player = (color: 'w' | 'b') => {
     const name = (color === 'w' ? h.White : h.Black) || (color === 'w' ? 'White' : 'Black');
     const elo = color === 'w' ? h.WhiteElo : h.BlackElo;
@@ -274,11 +296,34 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       }
     }
     const turn = new Chess(fen).turn() === color;
+    const { captured, lead } = mat[color];
+    const them = color === 'w' ? 'black' : 'white';
     return (
       <div className="player">
-        <span className={`player-color ${color}`} />
-        <span className="player-name">{name}</span>
-        {elo && <span className="player-elo">({elo})</span>}
+        <span className={`player-avatar ${color}`} aria-hidden>
+          {name[0]?.toUpperCase()}
+        </span>
+        <div className="player-info">
+          <div className="player-line">
+            <span className="player-name">{name}</span>
+            {elo && <span className="player-elo">({elo})</span>}
+          </div>
+          <div
+            className="captured"
+            aria-label={captured.length ? `Captured: ${captured.map((t) => PIECE_NAME[t]).join(', ')}` : undefined}
+          >
+            {/* <piece> is chessground's own tag (so its piece images apply); React doesn't know it. */}
+            <span
+              className="cg-wrap"
+              dangerouslySetInnerHTML={{
+                __html: captured
+                  .map((t, k) => `<piece class="${PIECE_NAME[t]} ${them}${captured[k - 1] === t ? ' same' : ''}"></piece>`)
+                  .join(''),
+              }}
+            />
+            {lead > 0 && <span className="lead">+{lead}</span>}
+          </div>
+        </div>
         {clock && <span className={`player-clock ${turn ? 'running' : ''}`}>{clock}</span>}
       </div>
     );
@@ -437,6 +482,16 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
           </button>
           <button className="step" onClick={() => go(n)} title="End (End)" aria-label="Last move">
             <Icon name="last" size={24} />
+          </button>
+          <button
+            className="best-btn"
+            onClick={playBest}
+            disabled={!bestUci}
+            title="Play the best move (b)"
+            aria-label="Play the best move"
+          >
+            <Badge c="best" size={20} />
+            <span>Best</span>
           </button>
           <button className="flip" onClick={flip} title="Flip board (f)" aria-label="Flip board">
             <Icon name="flip" />

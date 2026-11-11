@@ -107,8 +107,11 @@ function schedule(c: AudioContext, name: SoundName, at: number, rate: number) {
     case 'start':
       return sample(c, name, at, rate);
     case 'check':
-      // A brighter, sharper clack than a normal move.
-      return sample(c, 'capture', at, rate * 1.12);
+      // A sharp clack with a short ring on top, so a check is unmistakable
+      // (a pitched-up capture alone was easy to take for a capture).
+      sample(c, 'capture', at, rate * 1.12);
+      tone(c, at + 0.015, 1568, 0.16, 0.035, 'triangle');
+      return tone(c, at + 0.015, 2349, 0.1, 0.015);
     case 'promote':
       sample(c, 'move', at, rate);
       tone(c, at + 0.06, 660, 0.18, 0.12);

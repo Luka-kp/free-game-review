@@ -91,10 +91,15 @@ engine a 50-move game takes about 10 seconds on Standard on an 8-core PC.
 
 ## How moves are classified
 
-Every position gets a Stockfish evaluation, converted to a win chance (0–100%). A move's
-"loss" is how much win chance it gave up compared with the best move. The thresholds
-follow what chess.com documents: Excellent < 2%, Good < 5%, Inaccuracy < 10%,
-Mistake < 20%, Blunder ≥ 20%.
+Every position gets a Stockfish evaluation, converted to expected points (0–100%) for
+a player of the mover's rating: like chess.com, the same engine swing costs a 700-rated
+player less than a master, and a +5 position is far from decided at that level. A move's
+"loss" is how many expected points it gave up. The thresholds follow what chess.com
+documents: Excellent < 2%, Good < 5%, Inaccuracy < 10%, Mistake < 20%, Blunder ≥ 20%.
+
+chess.com doesn't publish its rating curve. The low end here is fitted to chess.com's own
+review of games between ~700-rated players; the slope towards stronger players is an
+estimate. Games without ratings are treated as 1500.
 
 The special ones are heuristics, so they won't match chess.com exactly:
 
@@ -102,15 +107,18 @@ The special ones are heuristics, so they won't match chess.com exactly:
 - **Brilliant**: a best or near-best move that newly offers a piece for less than it's worth
   (pieces that were already hanging don't count), keeps you at least equal, beats the quiet
   alternative, and wasn't needed just to stay completely winning.
-- **Great**: the only good move. Every alternative would have been a blunder (≥ 20% worse)
-  and wouldn't leave you clearly winning. Obvious moves don't count: captures, check escapes,
-  mates, promotions, and moving an attacked piece to safety.
-- **Miss**: your opponent's mistake handed you a winning position and you let it go, without
-  ending up losing (or worse than before their mistake), which count as mistakes/blunders.
+- **Great**: the best move, when it is the only good one (the runner-up is clearly worse and
+  wouldn't leave you clearly winning), or the one clearly best way to take a piece the
+  opponent's mistake left hanging. Trading back, mates, promotions, near-forced check
+  escapes and moving an attacked piece to safety don't count.
+- **Miss**: a costly move when the best move was a capture or a mate and you had at least an
+  equal game, or when your opponent's mistake handed you a winning position and you let it
+  go without ending up losing. Other costly moves are mistakes/blunders.
 
-Accuracy is the average per-move accuracy, using lichess's curve with a steeper constant
-fitted against chess.com's own accuracy numbers on a sample of games: most land within
-1–3 points of chess.com's, occasionally ~5–7 off. chess.com's exact formula isn't public.
+Accuracy is the average per-move accuracy, using lichess's curve on the same rating-aware
+expected points with a steeper constant. It was fitted against chess.com's own accuracy
+numbers for 24 games between ~700-rated players (3.8 points off on average); for much
+stronger players it is an estimate. chess.com's exact formula isn't public.
 
 ## Project layout
 
