@@ -92,33 +92,46 @@ engine a 50-move game takes about 10 seconds on Standard on an 8-core PC.
 ## How moves are classified
 
 Every position gets a Stockfish evaluation, converted to expected points (0–100%) for
-a player of the mover's rating: like chess.com, the same engine swing costs a 700-rated
-player less than a master, and a +5 position is far from decided at that level. A move's
-"loss" is how many expected points it gave up. The thresholds follow what chess.com
-documents: Excellent < 2%, Good < 5%, Inaccuracy < 10%, Mistake < 20%, Blunder ≥ 20%.
+a player of the mover's rating: like chess.com, the same engine swing costs a 750-rated
+player less than a master. A move's "loss" is how many expected points it gave up. The
+thresholds follow what chess.com documents: Excellent < 2%, Good < 5%, Inaccuracy < 10%,
+and a Mistake from there up.
 
-chess.com doesn't publish its rating curve. The low end here is fitted to chess.com's own
-review of games between ~700-rated players; the slope towards stronger players is an
-estimate. Games without ratings are treated as 1500.
+chess.com doesn't publish its rating curve or its rules. Both are fitted here to
+chess.com's own reviews of two long games between 700–800 rated players (246 moves,
+read move by move): the app gives the same label on about 60% of them, and most of the
+rest are Best, Excellent and Good trading places because the engines differ. The slope
+towards stronger players is an estimate. Games without ratings are treated as 1500.
 
-The special ones are heuristics, so they won't match chess.com exactly:
+Moves that cost 10% or more are sorted by what happened, not only by size, which is what
+those reviews show chess.com doing:
+
+- **Blunder**: costs 20% or more *and* loses material outright (more than a pawn once the
+  exchanges in the engine's line are done) or walks into a forced mate.
+- **Miss**: a chance went begging. You had a mate and let it go; or the best move was a
+  capture in a game you were at least equal in; or your opponent's last move handed you
+  something and you handed it back, ending up about where you were before it.
+- **Mistake**: everything else, however large. Throwing away a won position without
+  losing material is a Mistake, not a Blunder.
+
+The other special ones are heuristics too:
 
 - **Book**: the position is in the lichess opening list (`data/openings`).
 - **Brilliant**: a best or near-best move that newly offers a piece for less than it's worth
   (pieces that were already hanging don't count), keeps you at least equal, beats the quiet
   alternative, and wasn't needed just to stay completely winning.
-- **Great**: the best move, when it is the only good one (the runner-up is clearly worse and
-  wouldn't leave you clearly winning), or the one clearly best way to take a piece the
-  opponent's mistake left hanging. Trading back, mates, promotions, near-forced check
-  escapes and moving an attacked piece to safety don't count.
-- **Miss**: a costly move when the best move was a capture or a mate and you had at least an
-  equal game, or when your opponent's mistake handed you a winning position and you let it
-  go without ending up losing. Other costly moves are mistakes/blunders.
+- **Great**: the best move when you aren't losing and it is the only good one (the
+  runner-up gives away a real share of the game), or the one clearly best way to take a
+  piece the opponent's mistake left hanging. Trading back, mates, promotions and simply
+  taking something worth at least as much as the taker don't count.
 
-Accuracy is the average per-move accuracy, using lichess's curve on the same rating-aware
-expected points with a steeper constant. It was fitted against chess.com's own accuracy
-numbers for 24 games between ~700-rated players (3.8 points off on average); for much
-stronger players it is an estimate. chess.com's exact formula isn't public.
+Accuracy starts from a per-move accuracy (lichess's curve on rating-aware expected points,
+with a steeper constant), and a game's number is halfway between the plain average of
+its moves and their harmonic mean, which bad moves pull down much harder. It was fitted
+against chess.com's own accuracy for 24 games between ~700-rated players (2.9 points off
+on average) and checked on 12 more it had not seen (4.3 off). chess.com itself
+moves by about 3 points between two reviews of the same game. For much stronger players
+it is an estimate; chess.com's exact formula isn't public.
 
 ## Project layout
 

@@ -6,6 +6,7 @@ import { Icon } from './Icon';
 
 export const DEPTHS = [
   { depth: 12, label: 'Fast', note: 'depth 12' },
+  { depth: 14, label: 'Balanced', note: 'depth 14' },
   { depth: 16, label: 'Standard', note: 'depth 16' },
   { depth: 20, label: 'Deep', note: 'depth 20' },
 ];

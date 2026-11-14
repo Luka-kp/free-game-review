@@ -105,12 +105,18 @@ export function whiteWinChance(score: Score): number {
 
 /** How much a player of this rating gets out of an advantage, as a scale on the
  *  win-chance curve. chess.com's expected points depend on rating: being a
- *  piece up is close to decisive for a master and far from it for a beginner,
- *  so the same engine swing costs a lower-rated player fewer expected points.
- *  chess.com doesn't publish its curve. The low end is fitted to a chess.com
- *  review of a 100-move game between ~700-rated players (Stockfish 19's +5
- *  is worth about 70% there); the slope towards stronger players is a guess. */
+ *  piece up is close to decisive for a master and less so for a beginner, so
+ *  the same engine swing costs a lower-rated player fewer expected points.
+ *  chess.com doesn't publish its curve. The low end is fitted to its reviews
+ *  of two long games between 700-800 rated players (246 moves); the slope
+ *  towards stronger players is a guess. */
 export function ratingScale(rating?: number): number {
+  const r = rating && rating > 0 ? rating : 1500;
+  return Math.max(0.64, Math.min(0.95, 0.7 + (r - 750) * 0.0002));
+}
+
+/** The flatter curve accuracy was fitted with (see moveAccuracy). */
+function accuracyScale(rating?: number): number {
   const r = rating && rating > 0 ? rating : 1500;
   return Math.max(0.42, Math.min(0.85, 0.46 + (r - 700) * 0.00026));
 }
@@ -122,23 +128,34 @@ export function ratedWhiteWin(score: Score, scale: number, cap = 1000): number {
 }
 
 /** Per-move accuracy from the mover's expected points (0..1) before and
- *  after, at their rating (`scale`, see ratingScale). Lichess's curve shape
- *  with a steeper constant, fitted against chess.com's own accuracy for 24
- *  games between ~700-rated players: 3.8 points off on average, where the
- *  rating-blind version was 11 too high. Towards strong players the constant
- *  eases back to roughly what that version did. */
+ *  after, on the accuracy curve (`scale`, see accuracyScale). Lichess's curve
+ *  shape with a steeper constant at club level, easing back to lichess's own
+ *  towards strong players. */
 function moveAccuracy(winBefore: number, winAfter: number, scale: number): number {
   if (winAfter >= winBefore) return 100;
   const diff = (winBefore - winAfter) * 100;
-  const k = 0.25 - (scale - 0.46) * 0.385;
+  const k = ACC_K - (scale - 0.46) * (ACC_K - 0.085) / 0.39;
   const raw = 103.1668100711649 * Math.exp(-k * diff) - 3.166924740191411;
   return Math.max(0, Math.min(100, raw));
 }
 
+const ACC_K = 0.13;
+const ACC_FLOOR = 20;
+
+/** A game's accuracy: halfway between the plain average of its moves and
+ *  their harmonic mean, which bad moves pull down much harder (lichess blends
+ *  the same two). Fitted, with the constants above, against chess.com's own
+ *  accuracy for the user's reviewed games between ~700-rated players: about
+ *  3 points off on average, when chess.com itself moves by about that much
+ *  between two reviews of the same game. An average alone ran too high in
+ *  games full of blunders. */
 function gameAccuracy(moves: ReviewedMove[]): { w: number; b: number } {
   const avg = (color: 'w' | 'b') => {
     const accs = moves.filter((m) => m.move.color === color).map((m) => m.accuracy);
-    return accs.length ? accs.reduce((a, b) => a + b, 0) / accs.length : 0;
+    if (!accs.length) return 0;
+    const mean = accs.reduce((a, b) => a + b, 0) / accs.length;
+    const harmonic = accs.length / accs.reduce((a, b) => a + 1 / Math.max(b, ACC_FLOOR), 0);
+    return (mean + harmonic) / 2;
   };
   return { w: avg('w'), b: avg('b') };
 }
@@ -146,6 +163,10 @@ function gameAccuracy(moves: ReviewedMove[]): { w: number; b: number } {
 // --- Classification -----------------------------------------------------------
 
 const VALUE: Record<PieceSymbol, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
+/** How far below where you stood before the opponent's mistake you can end up
+ *  for letting it go to still be a Miss (in expected points). */
+const GIFT_SLACK = 0.15;
 
 /** Expected-points-lost thresholds chess.com documents for its classifications. */
 function byLoss(loss: number): Classification {
@@ -156,11 +177,45 @@ function byLoss(loss: number): Classification {
   return 'blunder';
 }
 
-/** How much worse (in win chance) the second-best move must be for the best
- *  one to be Great: 0.2 for strong players, down to 0.12 for beginners, with
- *  whom chess.com is more generous. */
+/** How many expected points the runner-up must give away for the best move
+ *  to be Great: 0.2 for strong players, down to 0.09 at club level, where
+ *  chess.com is more generous. */
 function greatGap(scale: number): number {
-  return Math.max(0.12, Math.min(0.2, 0.12 + (scale - 0.46) * 0.24));
+  return Math.max(0.09, Math.min(0.2, 0.09 + (scale - 0.7) * 0.44));
+}
+
+/** Material (pawns = 1) from `color`'s point of view. */
+function balance(fen: string, color: 'w' | 'b'): number {
+  let total = 0;
+  for (const c of fen.split(' ')[0]) {
+    const v = VALUE[c.toLowerCase() as PieceSymbol];
+    if (v) total += (c === c.toUpperCase()) === (color === 'w') ? v : -v;
+  }
+  return total;
+}
+
+/** Material the mover ends up losing when the opponent answers `move` with
+ *  the engine's line `pv`: the worst count at the points where the mover has
+ *  just replied (so exchanges are finished), against what they had before. */
+function materialLost(move: Move, pv: string[]): number {
+  const start = balance(move.before, move.color);
+  let chess: Chess;
+  try {
+    chess = new Chess(move.after);
+  } catch {
+    return 0;
+  }
+  let worst = 0;
+  for (let ply = 1; ply <= Math.min(pv.length, 6); ply++) {
+    const u = pv[ply - 1];
+    try {
+      chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+    } catch {
+      break;
+    }
+    if (ply % 2 === 0 || chess.isGameOver()) worst = Math.max(worst, start - balance(chess.fen(), move.color));
+  }
+  return worst;
 }
 
 /** For each of the waiting side's pieces (not pawns) the side to move can
@@ -208,11 +263,6 @@ function materialOffered(move: Move): number {
   return worst;
 }
 
-/** The moved piece was under attack, and this move just takes it to safety. */
-function isEscape(move: Move): boolean {
-  return (risksBefore(move)?.get(move.from) ?? 0) >= 1;
-}
-
 /** Value of what a move captured. A pawn one step from promoting counts as a rook. */
 function capturedValue(move: Move): number {
   if (!move.captured) return 0;
@@ -258,8 +308,12 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
     return color === 'w' ? w : 1 - w;
   };
   // Accuracy lets won positions count for longer (cap 1500) than the labels do.
+  const accScale = {
+    w: accuracyScale(Number(game.headers.WhiteElo)),
+    b: accuracyScale(Number(game.headers.BlackElo)),
+  };
   const accWin = (score: Score, color: 'w' | 'b') => {
-    const w = ratedWhiteWin(score, scale[color], 1500);
+    const w = ratedWhiteWin(score, accScale[color], 1500);
     return color === 'w' ? w : 1 - w;
   };
   const ratedLoss = (i: number, color: 'w' | 'b') =>
@@ -292,7 +346,7 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
       winBefore,
       winAfter,
       scoreAfter: evals[i + 1].score,
-      accuracy: moveAccuracy(accWin(before.score, move.color), accWin(evals[i + 1].score, move.color), scale[move.color]),
+      accuracy: moveAccuracy(accWin(before.score, move.color), accWin(evals[i + 1].score, move.color), accScale[move.color]),
       best,
       clock: game.clocks[i],
     };
@@ -332,48 +386,62 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
 
     // Great, as chess.com hands it out at club level: the best move, when it is
     // either the only good one (the runner-up gives away a real share of the
-    // game and no longer leaves you clearly winning) or the one clearly best
-    // way to take a piece the opponent's mistake left hanging. Trading back, mating,
-    // promoting, saving an attacked piece and near-forced check escapes are
-    // too obvious to count.
+    // game) or the one clearly best way to take a piece the opponent's mistake
+    // left hanging. Not when you're losing anyway, and trading back, mating,
+    // promoting, saving an attacked piece or simply taking something worth at
+    // least as much as the taker are too obvious to count.
+    const winNow = ratedWin(before.score, color);
+    const gap = second ? ratedWin(before.lines[0].score, color) - ratedWin(second.score, color) : 0;
     const recapture = !!r.move.captured && !!prevMove?.captured && prevMove.to === r.move.to;
-    const inCheck = new Chess(r.move.before).inCheck();
-    const onlyGood =
-      secondWin !== undefined && r.winBefore - secondWin >= greatGap(scale[color]) && secondWin < 0.7;
+    const takesUp = !!r.move.captured && r.move.captured !== 'p' && VALUE[r.move.captured] >= VALUE[r.move.piece];
+    const runnerUpWins = !!second && ratedWin(second.score, color) >= 0.68;
+    const onlyGood = gap >= greatGap(scale[color]) && !takesUp && (!runnerUpWins || lostByOpponent >= 0.1);
     const punishes =
-      second !== undefined &&
       lostByOpponent >= 0.1 &&
       !!r.move.captured &&
       r.move.captured !== 'p' &&
-      ratedWin(before.lines[0].score, color) - ratedWin(second.score, color) >= 0.03;
+      r.move.captured !== r.move.piece &&
+      gap >= 0.03;
     if (
       r.classification === 'best' &&
       (onlyGood || punishes) &&
+      winNow >= 0.45 &&
       !r.move.san.includes('#') &&
       !recapture &&
-      !r.move.isPromotion() &&
-      !(inCheck && legal <= 2) &&
-      !isEscape(r.move)
+      !r.move.isPromotion()
     ) {
       r.classification = 'great';
       return;
     }
+    if (lostNow < 0.1 || r.classification === 'best') return;
 
-    // Miss: a chance went begging. Either the best move was a capture or a
-    // mate you had at least an equal game to play for, or the opponent's
-    // mistake handed you a winning position and you let it go without ending
-    // up losing or worse than before their mistake. Anything else that costs
-    // this much is a plain mistake or blunder.
+    // From here the move cost a real share of the game, and chess.com sorts
+    // those by what happened rather than by size alone.
+    const after = evals[i + 1];
+    const mateFor = (score: Score) => (score.mate ? (score.mate > 0 ? 'w' : 'b') : null);
+    const them = color === 'w' ? 'b' : 'w';
+
+    // Miss: a chance went begging. You had a mate and let it go; or the best
+    // move was a capture in a game you were at least equal in; or the
+    // opponent's last move handed you something and you handed it back,
+    // ending up about where you were before it.
     const bestUci = before.lines[0]?.move;
     const bestMove = bestUci ? uciToMove(r.move.before, bestUci) : null;
-    const bestWinsSomething = !!bestMove && (!!bestMove.captured || ((before.lines[0].score.mate ?? 0) !== 0 && r.winBefore > 0.5));
-    const tacticMissed = bestWinsSomething && r.winBefore >= 0.5;
-    const giftMissed =
-      lostByOpponent >= 0.1 &&
-      r.winBefore >= 0.7 &&
-      r.winAfter >= 0.3 &&
-      r.winAfter >= moverWin(i - 1, color) - 0.02;
-    if (lostNow >= 0.1 && (tacticMissed || giftMissed)) r.classification = 'miss';
+    const mateMissed = mateFor(before.score) === color && mateFor(after.score) !== color;
+    const tacticMissed = !!bestMove?.captured && r.winBefore >= 0.5;
+    const baseline = i > 0 ? ratedWin(evals[i - 1].score, color) : winNow;
+    const giftMissed = lostByOpponent >= 0.1 && ratedWin(after.score, color) >= baseline - GIFT_SLACK;
+
+    // Blunder: it loses material outright (more than a pawn, once the dust
+    // settles) or walks into a forced mate. A position thrown away without
+    // either is a Mistake, however large.
+    const losesMaterial = materialLost(r.move, after.lines[0]?.pv ?? []) >= 2;
+    const getsMated = mateFor(after.score) === them && mateFor(before.score) !== them;
+
+    if (mateMissed) r.classification = 'miss';
+    else if (lostNow >= 0.2 && (losesMaterial || getsMated)) r.classification = 'blunder';
+    else if (!getsMated && (tacticMissed || giftMissed)) r.classification = 'miss';
+    else r.classification = 'mistake';
   });
 
   const empty = () => Object.fromEntries(CLASSIFICATIONS.map((c) => [c, 0])) as Record<Classification, number>;

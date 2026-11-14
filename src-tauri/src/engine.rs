@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
@@ -248,12 +248,39 @@ fn cores() -> usize {
 
 /// Engines for reviewing a game: one per logical core, leaving two free so the
 /// UI stays smooth. Each costs ~60 MB (they share Stockfish's network in
-/// memory). Phones get fewer to save battery and heat.
+/// memory). Phones stop at six: a review is a short burst, and the wait
+/// matters more there than the heat.
 fn pool_size() -> usize {
-    if cfg!(target_os = "android") {
-        (cores() / 2).clamp(1, 4)
-    } else {
-        cores().saturating_sub(2).clamp(1, 12)
+    let max = if cfg!(target_os = "android") { 6 } else { 12 };
+    cores().saturating_sub(2).clamp(1, max)
+}
+
+/// Hands a game's positions to the review engines. Each engine gets a run of
+/// consecutive positions and works through it from the end: the search of a
+/// position then finds the line that was played already in its hash table,
+/// which saves about a fifth of the work. An engine that runs out takes the
+/// earlier half of the longest run left, so slow cores don't hold things up.
+struct Runs(std::sync::Mutex<Vec<(usize, usize)>>);
+
+impl Runs {
+    fn new(positions: usize, engines: usize) -> Self {
+        let runs = (0..engines).map(|k| (positions * k / engines, positions * (k + 1) / engines)).collect();
+        Runs(std::sync::Mutex::new(runs))
+    }
+
+    fn next(&self, engine: usize) -> Option<usize> {
+        let mut runs = self.0.lock().unwrap();
+        if runs[engine].0 == runs[engine].1 {
+            let (victim, &(lo, hi)) = runs.iter().enumerate().max_by_key(|(_, r)| r.1 - r.0)?;
+            if lo == hi {
+                return None;
+            }
+            let mid = if hi - lo == 1 { hi } else { lo + (hi - lo) / 2 };
+            runs[victim] = (mid, hi);
+            runs[engine] = (lo, mid);
+        }
+        runs[engine].1 -= 1;
+        Some(runs[engine].1)
     }
 }
 
@@ -312,6 +339,51 @@ pub async fn engine_info(app: AppHandle, state: State<'_, Engines>) -> Result<En
     Ok(state.info(&app).await.1.clone())
 }
 
+/// Search every position on the given engines, reporting each result as it
+/// finishes. Returns the engines that are still usable and whether one died.
+async fn run_batch(
+    engines: Vec<Uci>,
+    fens: Vec<String>,
+    opts: SearchOptions,
+    cancel: Arc<AtomicBool>,
+    on_result: impl Fn(usize, Vec<EngineLine>) + Clone + Send + 'static,
+) -> (Vec<Uci>, bool) {
+    let fens = Arc::new(fens);
+    let runs = Arc::new(Runs::new(fens.len(), engines.len()));
+    let failed = Arc::new(AtomicBool::new(false));
+    let workers: Vec<_> = engines
+        .into_iter()
+        .enumerate()
+        .map(|(k, mut engine)| {
+            let (fens, runs, cancel, failed, on_result) =
+                (fens.clone(), runs.clone(), cancel.clone(), failed.clone(), on_result.clone());
+            tokio::spawn(async move {
+                while !cancel.load(Ordering::Relaxed) && !failed.load(Ordering::Relaxed) {
+                    let Some(i) = runs.next(k) else { break };
+                    match engine.search(&fens[i], opts).await {
+                        Ok(lines) if !cancel.load(Ordering::Relaxed) => on_result(i, lines),
+                        Ok(_) => {}
+                        Err(e) => {
+                            log::error!("engine failed: {e}");
+                            failed.store(true, Ordering::Relaxed);
+                            return None;
+                        }
+                    }
+                }
+                Some(engine)
+            })
+        })
+        .collect();
+
+    let mut alive = Vec::new();
+    for w in workers {
+        if let Ok(Some(engine)) = w.await {
+            alive.push(engine);
+        }
+    }
+    (alive, failed.load(Ordering::Relaxed))
+}
+
 /// Analyse many positions in parallel, sending each result as it finishes and
 /// `done` at the end (also after a cancel).
 #[tauri::command]
@@ -334,45 +406,13 @@ pub async fn engine_batch(
         engines.push(Uci::start(&path, 1, 16).await.map_err(|e| format!("Could not start the engine: {e}"))?);
     }
 
-    let fens = Arc::new(fens);
-    let next = Arc::new(AtomicUsize::new(0));
-    let failed = Arc::new(AtomicBool::new(false));
-    let workers: Vec<_> = engines
-        .into_iter()
-        .map(|mut engine| {
-            let (fens, next, cancel, failed, channel) =
-                (fens.clone(), next.clone(), cancel.clone(), failed.clone(), on_event.clone());
-            tokio::spawn(async move {
-                while !cancel.load(Ordering::Relaxed) && !failed.load(Ordering::Relaxed) {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= fens.len() {
-                        break;
-                    }
-                    match engine.search(&fens[i], opts).await {
-                        Ok(lines) if !cancel.load(Ordering::Relaxed) => {
-                            let _ = channel.send(BatchEvent::Result { index: i, lines });
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            log::error!("engine failed: {e}");
-                            failed.store(true, Ordering::Relaxed);
-                            return None;
-                        }
-                    }
-                }
-                Some(engine)
-            })
-        })
-        .collect();
-
-    let mut alive = Vec::new();
-    for w in workers {
-        if let Ok(Some(engine)) = w.await {
-            alive.push(engine);
-        }
-    }
+    let channel = on_event.clone();
+    let (alive, failed) = run_batch(engines, fens, opts, cancel, move |index, lines| {
+        let _ = channel.send(BatchEvent::Result { index, lines });
+    })
+    .await;
     state.pool.lock().await.extend(alive);
-    if failed.load(Ordering::Relaxed) {
+    if failed {
         return Err("The engine stopped unexpectedly. Try again.".into());
     }
     let _ = on_event.send(BatchEvent::Done);
@@ -502,6 +542,62 @@ async fn live_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<LiveCmd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real engine, end to end: every position of a short game comes back
+    /// once, with a move. Skipped where the bundled binary isn't present.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn batch_reviews_every_position() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries/stockfish-x86_64-pc-windows-msvc.exe");
+        if !path.exists() {
+            return;
+        }
+        let fens: Vec<String> = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+            "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+            "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+            "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut engines = Vec::new();
+        for _ in 0..3 {
+            engines.push(Uci::start(&path, 1, 16).await.expect("engine starts"));
+        }
+        let seen = Arc::new(std::sync::Mutex::new(vec![0; fens.len()]));
+        let counts = seen.clone();
+        let opts = SearchOptions { depth: 8, multi_pv: 2, movetime: Some(2000) };
+        let (alive, failed) = run_batch(engines, fens, opts, Arc::new(AtomicBool::new(false)), move |i, lines| {
+            assert!(lines.len() == 2 && lines[0].mv.len() >= 4, "position {i}: {lines:?}");
+            counts.lock().unwrap()[i] += 1;
+        })
+        .await;
+        assert!(!failed);
+        assert_eq!(alive.len(), 3);
+        assert_eq!(*seen.lock().unwrap(), vec![1; 7]);
+    }
+
+    #[test]
+    fn runs_cover_every_position_once() {
+        for (positions, engines) in [(0, 1), (1, 4), (7, 3), (100, 6)] {
+            let runs = Runs::new(positions, engines);
+            let mut seen = vec![0; positions];
+            // Engine 0 is much faster than the rest, so it has to take over their work.
+            let mut turn = 0;
+            loop {
+                turn += 1;
+                let engine = if turn % 5 == 0 { turn / 5 % engines } else { 0 };
+                match runs.next(engine) {
+                    Some(i) => seen[i] += 1,
+                    None => break,
+                }
+            }
+            assert!(seen.iter().all(|&n| n == 1), "{positions} positions, {engines} engines: {seen:?}");
+        }
+    }
 
     #[test]
     fn parses_scores_from_whites_view() {

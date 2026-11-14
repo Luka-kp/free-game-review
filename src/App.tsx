@@ -8,6 +8,7 @@ import { analysisPool, engineKind, engineName, enginesReady } from './lib/engine
 import { loadBook } from './lib/book';
 import { buildReview, parsePgn, positionFens, terminalEval, type ParsedGame, type PositionEval } from './lib/review';
 import { cacheKey, getCachedEvals, load, save, setCachedEvals } from './lib/storage';
+import { isAndroid } from './lib/native';
 
 type View =
   | { kind: 'home' }
@@ -15,7 +16,7 @@ type View =
   | { kind: 'review'; game: ParsedGame; evals: PositionEval[]; orientation: 'white' | 'black' };
 
 export default function App() {
-  const [depth, setDepthState] = useState(() => load('fgr:depth', 16));
+  const [depth, setDepthState] = useState(() => load('fgr:depth', isAndroid ? 14 : 16));
   const [view, setView] = useState<View>({ kind: 'home' });
   const [error, setError] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -128,7 +129,7 @@ export default function App() {
   );
 }
 
-const STRENGTH: Record<number, string> = { 12: 'Fast', 16: 'Standard', 20: 'Deep' };
+const STRENGTH: Record<number, string> = { 12: 'Fast', 14: 'Balanced', 16: 'Standard', 20: 'Deep' };
 
 function Analyzing({
   view,

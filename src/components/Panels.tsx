@@ -243,7 +243,9 @@ function explain(m: ReviewedMove): string {
     case 'book':
       return 'A known opening move.';
     case 'miss':
-      return 'Your opponent just made a mistake, but this move let them off the hook.';
+      return 'There was a chance here (a winning capture, a mate, or a slip by your opponent to punish) and this move let it go.';
+    case 'blunder':
+      return 'This loses material or walks into a forced mate.';
     case 'best':
       return 'The engine’s top choice.';
     default:
