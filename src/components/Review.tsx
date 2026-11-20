@@ -18,13 +18,15 @@ import {
   type ParsedGame,
   type PositionEval,
 } from '../lib/review';
-import { boardBadge } from '../lib/icons';
+import { boardBadge, META } from '../lib/icons';
 import { play, playMove, setSoundEnabled, setSoundVolume, soundEnabled, soundVolume } from '../lib/sounds';
 
 type RetryStatus = 'waiting' | 'checking' | 'correct' | 'wrong' | 'revealed';
 type Mode =
   | { kind: 'review' }
-  | { kind: 'explore'; basePly: number; ucis: string[] }
+  // ucis is the whole line, cursor how many of its moves are on the board (the
+  // rest can be stepped forward into again); best marks moves that were the engine's choice.
+  | { kind: 'explore'; basePly: number; ucis: string[]; cursor: number; best: boolean[] }
   | { kind: 'retry'; ply: number; status: RetryStatus; tried?: string; note?: string };
 
 const BAD: Classification[] = ['mistake', 'miss', 'blunder'];
@@ -79,7 +81,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     if (mode.kind !== 'explore') return null;
     const moves: Move[] = [];
     let fen = fens[mode.basePly];
-    for (const u of mode.ucis) {
+    for (const u of mode.ucis.slice(0, mode.cursor)) {
       const m = playUci(fen, u);
       if (!m) break;
       moves.push(m);
@@ -149,7 +151,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
           ? retryMove?.best?.uci
           : undefined;
   const playBest = () => {
-    if (bestUci) onBoardMove(bestUci);
+    if (bestUci) onBoardMove(bestUci, true);
   };
 
   // --- Navigation ------------------------------------------------------------
@@ -162,6 +164,23 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     },
     [n],
   );
+
+  // Back and forward step through a line of explored (or best) moves first, and
+  // only leave it for the game when stepping past either end.
+  const stepBack = () => {
+    if (mode.kind === 'explore') {
+      if (mode.cursor > 1) setMode({ ...mode, cursor: mode.cursor - 1 });
+      else go(mode.basePly);
+    } else if (mode.kind === 'retry') go(mode.ply - 1);
+    else go(ply - 1);
+  };
+  const stepForward = () => {
+    if (mode.kind === 'explore') {
+      if (mode.cursor < mode.ucis.length) setMode({ ...mode, cursor: mode.cursor + 1 });
+      else go(mode.basePly + 1);
+    } else if (mode.kind === 'retry') go(mode.ply);
+    else go(ply + 1);
+  };
 
   const nextBad = useCallback(
     (from: number, color = orientation[0] as 'w' | 'b') =>
@@ -189,14 +208,11 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       // Leave keys to fields that use them (text, and the volume slider when
       // reached by keyboard); checkboxes and buttons don't need arrows.
       if ((e.target as HTMLElement).closest('textarea, select, input:not([type=checkbox]):not([type=radio])')) return;
-      if (e.key === 'ArrowLeft') {
-        if (mode.kind === 'explore') {
-          setMode(mode.ucis.length > 1 ? { ...mode, ucis: mode.ucis.slice(0, -1) } : { kind: 'review' });
-        } else go(ply - 1);
-      } else if (e.key === 'ArrowRight') go(mode.kind === 'review' ? ply + 1 : ply);
+      if (e.key === 'ArrowLeft') stepBack();
+      else if (e.key === 'ArrowRight') stepForward();
       else if (e.key === 'Home') go(0);
       else if (e.key === 'End') go(n);
-      else if (e.key === 'Escape') go(ply);
+      else if (e.key === 'Escape') go(mode.kind === 'explore' ? mode.basePly : ply);
       else if (e.key === 'f') flip();
       else if (e.key === 'b' && !e.ctrlKey && !e.metaKey && !e.altKey) playBest();
       else return;
@@ -204,17 +220,28 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- playBest follows bestUci
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- playBest and the steps follow these
   }, [mode, ply, n, go, bestUci]);
 
   // --- Moves made on the board -------------------------------------------------
-  const onBoardMove = (uci: string) => {
+  const onBoardMove = (uci: string, isBest = false) => {
     if (mode.kind === 'review') {
       if (ply < n && uci === uciOf(game.moves[ply])) setPly(ply + 1);
-      else setMode({ kind: 'explore', basePly: ply, ucis: [uci] });
+      else setMode({ kind: 'explore', basePly: ply, ucis: [uci], cursor: 1, best: [isBest || uci === bestUci] });
       setTab('moves');
     } else if (mode.kind === 'explore') {
-      setMode({ ...mode, ucis: [...mode.ucis, uci] });
+      const { cursor } = mode;
+      // The same move as the next one in the line just steps into it, keeping the rest.
+      if (mode.ucis[cursor] === uci) {
+        setMode({ ...mode, cursor: cursor + 1, best: mode.best.map((b, i) => (i === cursor ? b || isBest : b)) });
+      } else {
+        setMode({
+          ...mode,
+          ucis: [...mode.ucis.slice(0, cursor), uci],
+          best: [...mode.best.slice(0, cursor), isBest || uci === bestUci],
+          cursor: cursor + 1,
+        });
+      }
     } else if (mode.kind === 'retry' && retryMove) {
       setTab('moves');
       checkRetry(mode.ply, uci);
@@ -269,6 +296,9 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     }
     if (mode.kind === 'review' && showEngine && evals[ply]?.lines[0]) arrow(evals[ply].lines[0].move, 'blue');
     if (mode.kind === 'explore' && live?.fen === fen && live.lines[0]) arrow(live.lines[0].move, 'blue');
+    if (mode.kind === 'explore' && mode.best[mode.cursor - 1] && shownMove) {
+      s.push({ orig: shownMove.to as Key, customSvg: { html: boardBadge('best') } });
+    }
     if (mode.kind === 'retry' && retryMove?.best) {
       if (mode.status === 'revealed') arrow(retryMove.best.uci, 'green');
       if (mode.status === 'correct' && mode.tried) {
@@ -276,7 +306,16 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       }
     }
     return s;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- shownMove follows mode and ply
   }, [mode, ply, review, showEngine, evals, live, fen, retryMove]);
+
+  // The last move's squares take the colour of its rating, like chess.com's review.
+  const lastMoveColor =
+    mode.kind === 'review' && ply > 0
+      ? META[review.moves[ply - 1].classification].color
+      : (mode.kind === 'explore' && mode.best[mode.cursor - 1]) || (mode.kind === 'retry' && mode.status === 'correct')
+        ? META.best.color
+        : undefined;
 
   const boardScore: Score | undefined =
     mode.kind === 'explore' ? live?.score : mode.kind === 'retry' ? evals[retryMove!.ply - 1].score : evals[ply].score;
@@ -342,6 +381,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
               fen={fen}
               orientation={orientation}
               lastMove={lastMove}
+              lastMoveColor={lastMoveColor}
               shapes={shapes}
               movable={mode.kind !== 'retry' || mode.status === 'waiting'}
               onMove={onBoardMove}
@@ -469,12 +509,12 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
           <button className="step" onClick={() => go(0)} title="Start (Home)" aria-label="First move">
             <Icon name="first" size={24} />
           </button>
-          <button className="step main" onClick={() => go(ply - 1)} title="Previous (←)" aria-label="Previous move">
+          <button className="step main" onClick={stepBack} title="Previous (←)" aria-label="Previous move">
             <Icon name="prev" size={28} />
           </button>
           <button
             className="step main"
-            onClick={() => go(mode.kind === 'review' ? ply + 1 : ply)}
+            onClick={stepForward}
             title="Next (→)"
             aria-label="Next move"
           >
@@ -594,7 +634,7 @@ function ExplorePanel({
       </div>
       <div className="coach-actions">
         <button onClick={onExit}>← Back to game</button>
-        <span className="muted small">← undoes a move · Esc exits</span>
+        <span className="muted small">← → step through the line · Esc exits</span>
       </div>
     </div>
   );

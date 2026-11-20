@@ -9,6 +9,8 @@ interface Props {
   fen: string;
   orientation: 'white' | 'black';
   lastMove?: [string, string];
+  /** Tint for the last move's squares (a hex colour); yellow when unset. */
+  lastMoveColor?: string;
   shapes: DrawShape[];
   movable?: boolean;
   /** Called when the user drags a legal move: UCI string, always promoting to a queen. */
@@ -25,7 +27,7 @@ function legalDests(chess: Chess): Map<Key, Key[]> {
   return dests;
 }
 
-export function Board({ fen, orientation, lastMove, shapes, movable = true, onMove }: Props) {
+export function Board({ fen, orientation, lastMove, lastMoveColor, shapes, movable = true, onMove }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const onMoveRef = useRef(onMove);
@@ -72,5 +74,11 @@ export function Board({ fen, orientation, lastMove, shapes, movable = true, onMo
     // eslint-disable-next-line react-hooks/exhaustive-deps -- compare lastMove by value
   }, [fen, orientation, lastMove?.[0], lastMove?.[1], shapes, movable]);
 
-  return <div ref={el} className="cg-host" />;
+  return (
+    <div
+      ref={el}
+      className="cg-host"
+      style={lastMoveColor ? ({ '--last-move': `${lastMoveColor}99` } as React.CSSProperties) : undefined}
+    />
+  );
 }
