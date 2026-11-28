@@ -1429,3 +1429,63 @@ cg-board square.last-move {
 .sheet:focus {
   outline: none;
 }
+
+/* Board and piece pickers in Settings */
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 4px;
+  background: var(--sunken);
+  color: var(--ink-2);
+  border: 2px solid transparent;
+  border-radius: var(--r);
+}
+.swatch.on {
+  border-color: var(--green);
+  color: var(--ink);
+}
+.swatch small {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.1;
+  text-align: center;
+}
+.swatch-board,
+.swatch-pieces {
+  display: flex;
+  width: 56px;
+  height: 56px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.swatch-pieces {
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+}
+.swatch-pieces img {
+  width: 30px;
+  height: 30px;
+}
+
+/* Coordinates take the other square's colour, as on chess.com */
+.orientation-white .ranks :nth-child(odd),
+.orientation-white .files :nth-child(even),
+.orientation-black .ranks :nth-child(even),
+.orientation-black .files :nth-child(odd) {
+  color: var(--dark-sq);
+}
+.orientation-white .ranks :nth-child(even),
+.orientation-white .files :nth-child(odd),
+.orientation-black .ranks :nth-child(odd),
+.orientation-black .files :nth-child(even) {
+  color: var(--light-sq);
+}

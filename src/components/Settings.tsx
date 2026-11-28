@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { analysisPool, engineKind, engineName, enginesReady } from '../lib/engine';
 import { play, setSoundEnabled, setSoundVolume, soundEnabled, soundVolume } from '../lib/sounds';
+import { BOARDS, PIECE_SETS, boardTheme, pieceSet, pieceUrl, setBoardTheme, setPieceSet } from '../lib/themes';
 import { appVersion, checkForUpdate, installUpdate, updatesSupported, useUpdateState } from '../lib/updates';
 import { Icon } from './Icon';
 
@@ -19,6 +20,8 @@ interface Props {
 
 export function Settings({ depth, setDepth, onClose }: Props) {
   const [volume, setVolume] = useState(() => (soundEnabled() ? soundVolume() : 0));
+  const [board, setBoard] = useState(boardTheme);
+  const [pieces, setPieces] = useState(pieceSet);
   const [engine, setEngine] = useState('');
   const [canUpdate, setCanUpdate] = useState(false);
   const update = useUpdateState();
@@ -73,6 +76,56 @@ export function Settings({ depth, setDepth, onClose }: Props) {
               >
                 {d.label}
                 <small>{d.note}</small>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="setting">
+          <h3>Board</h3>
+          <div className="swatches" role="radiogroup" aria-label="Board colours">
+            {BOARDS.map((b) => (
+              <button
+                key={b.id}
+                className={`swatch ${board === b.id ? 'on' : ''}`}
+                role="radio"
+                aria-checked={board === b.id}
+                title={b.name}
+                onClick={() => {
+                  setBoard(b.id);
+                  setBoardTheme(b.id);
+                }}
+              >
+                <span
+                  className="swatch-board"
+                  style={{ background: `repeating-conic-gradient(${b.dark} 0% 25%, ${b.light} 0% 50%) 0 0 / 50% 50%` }}
+                />
+                <small>{b.name}</small>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="setting">
+          <h3>Pieces</h3>
+          <div className="swatches" role="radiogroup" aria-label="Piece set">
+            {PIECE_SETS.map((p) => (
+              <button
+                key={p.id}
+                className={`swatch ${pieces === p.id ? 'on' : ''}`}
+                role="radio"
+                aria-checked={pieces === p.id}
+                title={p.name}
+                onClick={() => {
+                  setPieces(p.id);
+                  setPieceSet(p.id);
+                }}
+              >
+                <span className="swatch-pieces" style={{ background: 'var(--light-sq)' }}>
+                  <img src={pieceUrl(p.id, 'wN')} alt="" />
+                  <img src={pieceUrl(p.id, 'bQ')} alt="" />
+                </span>
+                <small>{p.name}</small>
               </button>
             ))}
           </div>
@@ -136,6 +189,12 @@ export function Settings({ depth, setDepth, onClose }: Props) {
           )}
           <p className="credit">
             Stockfish is free software (GPLv3) by the Stockfish developers: github.com/official-stockfish/Stockfish
+          </p>
+          <p className="credit">
+            Piece sets from Lichess (github.com/lichess-org/lila), each under its own free license (GPL, MIT, Apache,
+            CC BY, CC BY-SA or CC BY-NC-SA) by their authors: Colin M.L. Burnett, Armando Hernandez Marroquin,
+            sadsnake1, Jerry S., fejfar, Alexis Luengas, Maxime Chupin, Maurizio Monge, Nikolay Anzarov, Kosal Sen,
+            RhosGFX, caderek, cham and michael1241, flugsio. Full list in pieces/CREDITS.md.
           </p>
         </section>
       </div>
