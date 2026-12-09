@@ -173,3 +173,8 @@ scripts/releases-readme.md  front page of the public releases repo
   by el_boss on Freesound (CC0)
 
 Only use this on finished games. Using an engine during a live game is against chess.com's fair-play rules.
+
+## License
+
+Free Game Review is free software under the [GNU General Public License v3.0](LICENSE), the same
+license as the Stockfish engine it ships with.
