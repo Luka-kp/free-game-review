@@ -4,8 +4,8 @@
 //
 // Builds the Windows installer and the Android APK and publishes them as a
 // release of the public repo Luka-kp/free-game-review-releases, together with
-// latest.json, which installed apps check for updates. The code stays in the
-// private repo. Installed copies see the update within a few hours, or the
+// latest.json, which installed apps check for updates. The two installers are
+// also attached to a release of the source repo. Installed copies see the update within a few hours, or the
 // next time they start. The files also land in releases/<version>/.
 //
 // One-time setup: GitHub CLI logged in (`gh auth login`).
@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = 'Luka-kp/free-game-review-releases';
+const SOURCE_REPO = 'Luka-kp/free-game-review';
 // Same names in every release, so .../releases/latest/download/<name> always
 // gives the newest version.
 const SETUP = 'FreeGameReview-setup.exe';
@@ -205,6 +206,23 @@ gh([
   '--notes', notes || `Version ${version}`,
   '--latest',
 ]);
+
+// The same installers on the source repo, so the code and downloads sit together.
+// Updates keep coming from REPO; a failure here doesn't stop the release.
+console.log(`
+— Attaching installers to ${tag} in ${SOURCE_REPO}…`);
+try {
+  gh([
+    'release', 'create', tag,
+    join(out, SETUP), join(out, APK),
+    '--repo', SOURCE_REPO,
+    '--title', `Free Game Review ${version}`,
+    '--notes', notes || `Version ${version}`,
+    '--latest',
+  ]);
+} catch (e) {
+  console.warn(`  Couldn't publish to ${SOURCE_REPO}: ${e.stderr || e.message}`);
+}
 
 // Check what installed apps and new users will actually get. The release is
 // already out by now, so retry a dropped connection rather than failing on it.

@@ -8,11 +8,21 @@ The app is built with [Tauri](https://tauri.app): a Rust core runs Stockfish nat
 CPU cores, remembers your settings and reviewed games, talks to chess.com and installs updates.
 The screens are the React UI in `src/`.
 
-## Downloads and updates
+## Downloads
 
-The code lives in this private repo. Installers are published as releases of the **public**
-repo [Luka-kp/free-game-review-releases](https://github.com/Luka-kp/free-game-review-releases),
-which holds only the installers and its front page (`scripts/releases-readme.md`). Links to share:
+| Platform | Download |
+| --- | --- |
+| **Windows** | [FreeGameReview-setup.exe](https://github.com/Luka-kp/free-game-review/releases/latest/download/FreeGameReview-setup.exe) |
+| **Android** | [FreeGameReview.apk](https://github.com/Luka-kp/free-game-review/releases/latest/download/FreeGameReview.apk) |
+
+Every version is on the [Releases](https://github.com/Luka-kp/free-game-review/releases) page.
+
+## Updates
+
+Each release is published both here and in
+[Luka-kp/free-game-review-releases](https://github.com/Luka-kp/free-game-review-releases),
+which installed apps check for updates and which holds only the installers and its front page
+(`scripts/releases-readme.md`). Links there:
 
 - Page: https://github.com/Luka-kp/free-game-review-releases/releases/latest
 - Windows: https://github.com/Luka-kp/free-game-review-releases/releases/latest/download/FreeGameReview-setup.exe
