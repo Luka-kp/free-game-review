@@ -272,7 +272,8 @@ function capturedValue(move: Move): number {
 
 const uciOf = (m: Move) => m.from + m.to + (m.promotion ?? '');
 
-function uciToMove(fen: string, uci: string): Move | null {
+/** Plays a UCI move; null when it isn't legal. */
+export function playUci(fen: string, uci: string): Move | null {
   try {
     return new Chess(fen).move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
   } catch {
@@ -426,7 +427,7 @@ export function buildReview(game: ParsedGame, evals: PositionEval[]): GameReview
     // opponent's last move handed you something and you handed it back,
     // ending up about where you were before it.
     const bestUci = before.lines[0]?.move;
-    const bestMove = bestUci ? uciToMove(r.move.before, bestUci) : null;
+    const bestMove = bestUci ? playUci(r.move.before, bestUci) : null;
     const mateMissed = mateFor(before.score) === color && mateFor(after.score) !== color;
     const tacticMissed = !!bestMove?.captured && r.winBefore >= 0.5;
     const baseline = i > 0 ? ratedWin(evals[i - 1].score, color) : winNow;

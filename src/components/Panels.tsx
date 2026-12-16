@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Live } from '../lib/explore';
 import type { Score } from '../lib/engine';
 import {
   CLASSIFICATIONS,
   formatScore,
+  uciToSan,
   whiteWinChance,
   type Classification,
   type GameReview,
   type ReviewedMove,
 } from '../lib/review';
 import { META, badgeSvg } from '../lib/icons';
+import { play, setSoundEnabled, setSoundVolume, soundEnabled, soundVolume } from '../lib/sounds';
+import { Icon } from './Icon';
 
 export function Badge({ c, size = 18 }: { c: Classification; size?: number }) {
   return <span className="badge" dangerouslySetInnerHTML={{ __html: badgeSvg(c, size) }} />;
@@ -298,4 +302,103 @@ function formatLine(m: ReviewedMove): string {
       return i === 0 ? `${n}… ${san}` : san;
     })
     .join(' ');
+}
+
+// --- Exploring with the live engine ---------------------------------------------------
+
+export function ExplorePanel({
+  live,
+  fen,
+  line,
+  onExit,
+  exitLabel = '← Back to game',
+  hint = '← → step through the line · Esc exits',
+}: {
+  live: Live | null;
+  fen: string;
+  line: string[];
+  onExit: () => void;
+  exitLabel?: string;
+  hint?: string;
+}) {
+  const lines = live?.fen === fen ? live.lines : [];
+  return (
+    <div className="coach explore">
+      <div className="coach-title">
+        <span>Exploring</span>
+        <span className="coach-eval">{live?.score ? formatScore(live.score) : '…'}</span>
+      </div>
+      <div className="coach-line">{line.join(' ')}</div>
+      <div className="engine-lines">
+        {lines.length === 0 && live?.score === undefined && <div className="muted small">Thinking…</div>}
+        {lines.map((l, i) => (
+          <div key={i} className="engine-line">
+            <span className={`pill ${l.score.cp >= 0 ? 'pos' : 'neg'}`}>{formatScore(l.score)}</span>
+            <span>{uciToSan(fen, l.pv, 8).join(' ')}</span>
+            <span className="muted small">d{l.depth}</span>
+          </div>
+        ))}
+      </div>
+      <div className="coach-actions">
+        <button onClick={onExit}>{exitLabel}</button>
+        <span className="muted small">{hint}</span>
+      </div>
+    </div>
+  );
+}
+
+// --- Sound ---------------------------------------------------------------------------
+
+/** Mute button plus volume slider; `compact` (phone top bar) is just the button. */
+export function SoundControl({ compact = false }: { compact?: boolean }) {
+  const [on, setOn] = useState(soundEnabled);
+  const [vol, setVol] = useState(soundVolume);
+  const level = on ? vol : 0;
+  const icon = level === 0 ? 'volumeOff' : level < 0.35 ? 'volumeLow' : level < 0.7 ? 'volumeMid' : 'volumeHigh';
+  const toggle = () => {
+    setSoundEnabled(!on);
+    setOn(!on);
+    if (!on) play('move');
+  };
+  const change = (v: number) => {
+    setVol(v);
+    setSoundVolume(v);
+    if (!on && v > 0) {
+      setSoundEnabled(true);
+      setOn(true);
+    }
+  };
+  const button = (
+    <button
+      className="icon-btn"
+      onClick={toggle}
+      title={on ? 'Mute move sounds' : 'Turn move sounds on'}
+      aria-label={on ? 'Mute move sounds' : 'Turn move sounds on'}
+    >
+      <Icon name={icon} />
+    </button>
+  );
+  if (compact) return button;
+  return (
+    <div className="sound">
+      {button}
+      <input
+        type="range"
+        min={0}
+        max={1}
+        step={0.05}
+        value={level}
+        title={`Volume ${Math.round(level * 100)}%`}
+        aria-label="Move sound volume"
+        onChange={(e) => change(Number(e.target.value))}
+        // Let the user hear the new level when they let go, and hand the
+        // keyboard back to the game so the arrow keys step through moves again.
+        onPointerUp={(e) => {
+          play('move');
+          e.currentTarget.blur();
+        }}
+        onKeyUp={() => play('move')}
+      />
+    </div>
+  );
 }

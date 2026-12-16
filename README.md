@@ -1,6 +1,7 @@
 # Free Game Review
 
-A free alternative to chess.com's premium Game Review, as an app for Windows and Android.
+A free alternative to chess.com's premium Game Review, as an app for Windows and Android,
+with an openings trainer and unlimited puzzles.
 It pulls your finished games from chess.com's public API and analyses every move with
 Stockfish 19 running on your own device. Nothing is uploaded anywhere.
 
@@ -90,6 +91,16 @@ allow opening Free Game Review).
 - **Eval bar and eval graph** (click the graph to jump).
 - **Explore**: drag any piece to try your own idea; the engine shows its top 3 lines live.
 - **Retry mistakes**: replay the positions where you went wrong and find the better move.
+- **Openings**: 134 openings with almost 4,000 variations, from the Queen's Gambit to the Alien
+  Gambit. Each has a skill level and its main idea in plain words, and the common ones also have
+  plans, traps and explained moves. Search by name (typos are fine) or by moves. *Learn* walks
+  you through a line, *Practice* asks you to play it from memory, and afterwards you can play on
+  with the engine.
+- **From a game to its opening**: the review has a **Learn this opening** button that opens the
+  variation you played and marks where your game left it.
+- **Your own openings**: play the moves, give them a name, and share them as text.
+- **Puzzles**: three new ones every day and as many more as you like, in six levels from
+  mate in one to seeing four or more moves ahead. Pick a kind (forks, pins, sacrifices…) if you want.
 - **Move sounds** recorded on a real wooden board, with volume in Settings.
 - Analysed games are kept, so reopening a review is instant. Your username, strength and
   sound settings are remembered.
@@ -143,12 +154,41 @@ on average) and checked on 12 more it had not seen (4.3 off). chess.com itself
 moves by about 3 points between two reviews of the same game. For much stronger players
 it is an estimate; chess.com's exact formula isn't public.
 
+## Adding openings
+
+The easiest way needs no code: make it in the app, press **Share**, and put the text in
+[`data/community`](data/community/README.md).
+
+The full guides are in `data/library/white.mjs` and `black.mjs`. An entry has:
+
+| Field | What it is |
+| --- | --- |
+| `id`, `name`, `aka` | Its id, its name, and other names people search for |
+| `match` | Names in the lichess list (`data/openings`) whose variations belong here |
+| `side` | `'w'` or `'b'`: who plays it |
+| `level` | 1 beginner, 2 intermediate, 3 advanced |
+| `popular` | 0–100, the order in the list; below 35 it only shows with the rare openings or in a search |
+| `gambit` | `true` for gambits |
+| `idea`, `plans`, `watch` | The main idea, what to aim for, what to look out for |
+| `lines` | Variations to learn: `name`, `note`, and `moves` as PGN with `{comments}` |
+
+Then run:
+
+```bash
+npm run openings                 # checks every move and builds public/openings.json
+node scripts/opening-evals.mjs   # optional: Stockfish's verdict on the new final positions
+```
+
 ## Project layout
 
 ```
 src/                  the UI (React): screens in components/, logic in lib/
 src/lib/review.ts     classification, accuracy, PGN parsing
 src/lib/engine.ts     picks the native engine (app) or WebAssembly (browser)
+src/lib/library.ts    the openings: search, your own lines, finding a game's opening
+src/lib/puzzles.ts    puzzle levels, the daily puzzles, streaks
+data/library/         the opening guides; data/community/ holds contributed openings
+public/puzzles/       29,363 puzzles in six levels
 src-tauri/src/        the Rust core
   engine.rs           Stockfish processes over UCI: review pool + live analysis
   store.rs            settings and analysed games in the app data folder
@@ -157,6 +197,8 @@ src-tauri/src/        the Rust core
   mobile.rs           Android bridge to FgrPlugin.kt (engine folder, APK installer)
 src-tauri/gen/android Android project (FgrPlugin.kt, signing, packaging)
 scripts/setup.mjs     runs on npm install: web engine, opening book, native engines
+scripts/openings.mjs  builds the opening book and library (runs before dev and build)
+scripts/puzzles.mjs   picks the puzzles out of the lichess puzzle database
 scripts/release.mjs   builds and publishes a new version
 scripts/releases-readme.md  front page of the public releases repo
 ```
@@ -168,6 +210,7 @@ scripts/releases-readme.md  front page of the public releases repo
   [stockfish.js](https://github.com/nmrugg/stockfish.js)
 - Board: [chessground](https://github.com/lichess-org/chessground), rules: [chess.js](https://github.com/jhlywa/chess.js)
 - Openings: [lichess chess-openings](https://github.com/lichess-org/chess-openings) (CC0)
+- Puzzles: [lichess puzzle database](https://database.lichess.org/#puzzles) (CC0)
 - Fonts: Figtree and Bricolage Grotesque (SIL Open Font License)
 - Sounds in `public/sounds`: [Chess Puzzle Blitz SFX](https://freesound.org/people/el_boss/packs/30764/)
   by el_boss on Freesound (CC0)

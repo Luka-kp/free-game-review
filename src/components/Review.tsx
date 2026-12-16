@@ -4,22 +4,26 @@ import type { DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
 import { Board } from './Board';
 import { Icon } from './Icon';
-import { Badge, CoachCard, EvalBar, EvalGraph, MoveList, Summary } from './Panels';
-import { liveEngine, type EngineLine, type Score } from '../lib/engine';
+import { MiniBoard } from './MiniBoard';
+import { GameTrainer } from './Openings';
+import { Badge, CoachCard, EvalBar, EvalGraph, ExplorePanel, MoveList, SoundControl, Summary } from './Panels';
+import { useBack } from '../lib/back';
+import { liveEngine, type Score } from '../lib/engine';
+import { useLive } from '../lib/explore';
+import { findGameOpening, loadLibrary, type GameOpening } from '../lib/library';
 import {
   buildReview,
-  formatScore,
   material,
+  playUci,
   positionFens,
   terminalEval,
-  uciToSan,
   whiteWinChance,
   type Classification,
   type ParsedGame,
   type PositionEval,
 } from '../lib/review';
 import { boardBadge, META } from '../lib/icons';
-import { play, playMove, setSoundEnabled, setSoundVolume, soundEnabled, soundVolume } from '../lib/sounds';
+import { play, playMove } from '../lib/sounds';
 
 type RetryStatus = 'waiting' | 'checking' | 'correct' | 'wrong' | 'revealed';
 type Mode =
@@ -44,14 +48,6 @@ const PIECE_NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen',
 const sq = (uci: string) => [uci.slice(0, 2), uci.slice(2, 4)] as [Key, Key];
 const uciOf = (m: Move) => m.from + m.to + (m.promotion ?? '');
 
-function playUci(fen: string, uci: string): Move | null {
-  try {
-    return new Chess(fen).move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
-  } catch {
-    return null;
-  }
-}
-
 function fmtClock(clk: string): string {
   // "0:09:58.4" -> "9:58"
   const [h, m, s] = clk.split(':');
@@ -63,6 +59,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   const review = useMemo(() => buildReview(game, evals), [game, evals]);
   const fens = useMemo(() => positionFens(game), [game]);
   const n = game.moves.length;
+  useBack(onBack);
 
   const [ply, setPly] = useState(0);
   const [orientation, setOrientation] = useState(initialOrientation);
@@ -74,7 +71,21 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   useEffect(() => {
     if (tab === 'summary') reportShown.current = true;
   });
-  const [live, setLive] = useState<{ fen: string; lines: EngineLine[]; score?: Score } | null>(null);
+
+  // --- The opening this game went into, to learn it from here ------------------
+  const [found, setFound] = useState<GameOpening | null>(null);
+  const [learning, setLearning] = useState(false);
+  useEffect(() => {
+    if (game.startFen !== new Chess().fen()) return;
+    loadLibrary().then(
+      () => setFound(findGameOpening(game.moves.map((m) => m.san), review.opening)),
+      () => {}, // the review works without it
+    );
+  }, [game, review]);
+  const learn = () => {
+    setMode({ kind: 'review' });
+    setLearning(true);
+  };
 
   // --- Position currently on the board -------------------------------------
   const explore = useMemo(() => {
@@ -122,22 +133,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   }, [fen]);
 
   // --- Live engine for explore mode ------------------------------------------
-  useEffect(() => {
-    if (mode.kind !== 'explore') {
-      setLive(null);
-      return;
-    }
-    const t = terminalEval(fen);
-    if (t) {
-      setLive({ fen, lines: [], score: t.score });
-      return;
-    }
-    const engine = liveEngine();
-    engine.cancelAll();
-    setLive({ fen, lines: [] });
-    void engine.analyze(fen, { depth: 22, multiPv: 3 }, (lines) => setLive({ fen, lines, score: lines[0]?.score }));
-    return () => engine.cancelAll();
-  }, [mode.kind, fen]);
+  const live = useLive(mode.kind === 'explore' ? fen : null);
 
   // --- Best move button: plays the engine's choice on the board -----------------
   const bestUci =
@@ -204,6 +200,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   };
 
   useEffect(() => {
+    if (learning) return;
     const onKey = (e: KeyboardEvent) => {
       // Leave keys to fields that use them (text, and the volume slider when
       // reached by keyboard); checkboxes and buttons don't need arrows.
@@ -221,7 +218,7 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- playBest and the steps follow these
-  }, [mode, ply, n, go, bestUci]);
+  }, [mode, ply, n, go, bestUci, learning]);
 
   // --- Moves made on the board -------------------------------------------------
   const onBoardMove = (uci: string, isBest = false) => {
@@ -367,8 +364,15 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
       </div>
     );
   };
+  const lastBookPly = review.moves.reduce((last, m) => (m.classification === 'book' ? m.ply : last), 0);
   const topColor = orientation === 'white' ? 'b' : 'w';
   const opening = review.opening?.replace(/^[A-E]\d\d /, '') ?? openingFromHeaders(h);
+
+  if (learning && found) {
+    return (
+      <GameTrainer found={found} side={orientation === 'white' ? 'w' : 'b'} onBack={() => setLearning(false)} />
+    );
+  }
 
   return (
     <div className="review">
@@ -429,6 +433,16 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
                 animate={!reportShown.current}
                 onJump={jumpTo}
               />
+              {found && (
+                <div className="opening-link">
+                  <MiniBoard board={found.opening.board} flipped={orientation === 'black'} />
+                  <div>
+                    <b>{found.opening.name}</b>
+                    <span className="muted small">{found.variation.title}</span>
+                    <button onClick={learn}>Learn this opening</button>
+                  </div>
+                </div>
+              )}
               <div className="summary-actions">
                 <button
                   className="primary"
@@ -454,6 +468,12 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
                 <>
                   <CoachCard m={review.moves[ply - 1]} opening={opening} />
                   <div className="coach-actions">
+                    {found && ply > 0 && ply <= lastBookPly + 1 && (
+                      <button onClick={learn}>
+                        <Icon name="book" size={18} />
+                        Learn this opening
+                      </button>
+                    )}
                     {ply > 0 && BAD.includes(review.moves[ply - 1].classification) && (
                       <button onClick={() => startRetry(ply)}>
                         <Icon name="retry" size={18} />
@@ -543,101 +563,10 @@ export function Review({ game, evals, initialOrientation, onBack }: Props) {
   );
 }
 
-/** Mute button plus volume slider; `compact` (phone top bar) is just the button. */
-function SoundControl({ compact = false }: { compact?: boolean }) {
-  const [on, setOn] = useState(soundEnabled);
-  const [vol, setVol] = useState(soundVolume);
-  const level = on ? vol : 0;
-  const icon = level === 0 ? 'volumeOff' : level < 0.35 ? 'volumeLow' : level < 0.7 ? 'volumeMid' : 'volumeHigh';
-  const toggle = () => {
-    setSoundEnabled(!on);
-    setOn(!on);
-    if (!on) play('move');
-  };
-  const change = (v: number) => {
-    setVol(v);
-    setSoundVolume(v);
-    if (!on && v > 0) {
-      setSoundEnabled(true);
-      setOn(true);
-    }
-  };
-  const button = (
-    <button
-      className="icon-btn"
-      onClick={toggle}
-      title={on ? 'Mute move sounds' : 'Turn move sounds on'}
-      aria-label={on ? 'Mute move sounds' : 'Turn move sounds on'}
-    >
-      <Icon name={icon} />
-    </button>
-  );
-  if (compact) return button;
-  return (
-    <div className="sound">
-      {button}
-      <input
-        type="range"
-        min={0}
-        max={1}
-        step={0.05}
-        value={level}
-        title={`Volume ${Math.round(level * 100)}%`}
-        aria-label="Move sound volume"
-        onChange={(e) => change(Number(e.target.value))}
-        // Let the user hear the new level when they let go, and hand the
-        // keyboard back to the game so the arrow keys step through moves again.
-        onPointerUp={(e) => {
-          play('move');
-          e.currentTarget.blur();
-        }}
-        onKeyUp={() => play('move')}
-      />
-    </div>
-  );
-}
-
 function openingFromHeaders(h: Record<string, string>): string | undefined {
   // chess.com PGNs carry e.g. [ECOUrl "https://www.chess.com/openings/Italian-Game-Two-Knights"]
   const slug = h.ECOUrl?.split('/openings/')[1];
   return slug ? decodeURIComponent(slug).replace(/-/g, ' ') : h.Opening;
-}
-
-function ExplorePanel({
-  live,
-  fen,
-  line,
-  onExit,
-}: {
-  live: { fen: string; lines: EngineLine[]; score?: Score } | null;
-  fen: string;
-  line: string[];
-  onExit: () => void;
-}) {
-  const lines = live?.fen === fen ? live.lines : [];
-  return (
-    <div className="coach explore">
-      <div className="coach-title">
-        <span>Exploring</span>
-        <span className="coach-eval">{live?.score ? formatScore(live.score) : '…'}</span>
-      </div>
-      <div className="coach-line">{line.join(' ')}</div>
-      <div className="engine-lines">
-        {lines.length === 0 && live?.score === undefined && <div className="muted small">Thinking…</div>}
-        {lines.map((l, i) => (
-          <div key={i} className="engine-line">
-            <span className={`pill ${l.score.cp >= 0 ? 'pos' : 'neg'}`}>{formatScore(l.score)}</span>
-            <span>{uciToSan(fen, l.pv, 8).join(' ')}</span>
-            <span className="muted small">d{l.depth}</span>
-          </div>
-        ))}
-      </div>
-      <div className="coach-actions">
-        <button onClick={onExit}>← Back to game</button>
-        <span className="muted small">← → step through the line · Esc exits</span>
-      </div>
-    </div>
-  );
 }
 
 function RetryPanel(p: {

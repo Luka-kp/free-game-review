@@ -6,7 +6,10 @@
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/setup.mjs",
+    "openings": "node scripts/openings.mjs",
+    "predev": "npm run openings",
     "dev": "vite",
+    "prebuild": "npm run openings",
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

@@ -53,7 +53,13 @@ export function Board({ fen, orientation, lastMove, lastMoveColor, shapes, movab
     });
     const ro = new ResizeObserver(() => api.current?.redrawAll());
     ro.observe(el.current!);
+    // Chessground remembers where the board is on screen. Something beside it
+    // may have moved it since (without resizing it), so look again on each press.
+    const host = el.current!;
+    const locate = () => api.current?.state.dom.bounds.clear();
+    host.addEventListener('pointerdown', locate, true);
     return () => {
+      host.removeEventListener('pointerdown', locate, true);
       ro.disconnect();
       api.current?.destroy();
     };

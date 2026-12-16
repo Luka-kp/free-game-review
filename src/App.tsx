@@ -1,9 +1,11 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { GamePicker } from './components/GamePicker';
+import { Openings } from './components/Openings';
+import { Puzzles } from './components/Puzzles';
 import { Review } from './components/Review';
 import { Settings } from './components/Settings';
 import { UpdateNotice } from './components/UpdateNotice';
-import { Icon } from './components/Icon';
+import { Icon, type IconName } from './components/Icon';
 import { analysisPool, engineKind, engineName, enginesReady } from './lib/engine';
 import { loadBook } from './lib/book';
 import { buildReview, parsePgn, positionFens, terminalEval, type ParsedGame, type PositionEval } from './lib/review';
@@ -15,6 +17,13 @@ type View =
   | { kind: 'analyzing'; game: ParsedGame; done: number; total: number; started: number }
   | { kind: 'review'; game: ParsedGame; evals: PositionEval[]; orientation: 'white' | 'black' };
 
+type Tab = 'games' | 'openings' | 'puzzles';
+const TABS: { id: Tab; name: string; icon: IconName }[] = [
+  { id: 'games', name: 'Games', icon: 'games' },
+  { id: 'openings', name: 'Openings', icon: 'book' },
+  { id: 'puzzles', name: 'Puzzles', icon: 'puzzle' },
+];
+
 export default function App() {
   const [depth, setDepthState] = useState(() => load('fgr:depth', isAndroid ? 14 : 16));
   const [view, setView] = useState<View>({ kind: 'home' });
@@ -22,6 +31,18 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [summaries, setSummaries] = useState(() => load<Record<string, { w: number; b: number }>>('fgr:summaries', {}));
   const abort = useRef<AbortController | null>(null);
+  const [tab, setTabState] = useState<Tab>('games');
+  // A lesson or puzzle is on: it uses the whole window, like a review does.
+  const [fullScreen, setFullScreen] = useState(false);
+  // Counts presses on the tab that is already open, which lead back to its first page.
+  const [reset, setReset] = useState(0);
+  const onFullScreen = useCallback((on: boolean) => setFullScreen(on), []);
+
+  const setTab = (t: Tab) => {
+    if (t === tab) setReset((n) => n + 1);
+    setTabState(t);
+    window.scrollTo(0, 0);
+  };
 
   const setDepth = (d: number) => {
     setDepthState(d);
@@ -96,19 +117,32 @@ export default function App() {
     <div className="app">
       {/* Kept mounted so the game list survives a trip to the review screen. */}
       <div hidden={view.kind !== 'home'}>
-        <header className="topbar">
+        <header className="topbar" hidden={fullScreen}>
           <div className="brand">
             <span className="brand-mark" aria-hidden>
               !!
             </span>
-            Free Game Review
+            <span className="brand-name">Free Game Review</span>
           </div>
+          <nav className="main-tabs" aria-label="Main">
+            {TABS.map((t) => (
+              <button key={t.id} className={tab === t.id ? 'on' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
+                <Icon name={t.icon} size={20} />
+                {t.name}
+              </button>
+            ))}
+          </nav>
           <span className="spacer" />
           <button className="icon-btn" onClick={() => setSettingsOpen(true)} title="Settings" aria-label="Settings">
             <Icon name="settings" size={22} />
           </button>
         </header>
-        <GamePicker summaries={summaries} error={error} onReview={startReview} />
+        <div hidden={tab !== 'games'}>
+          <GamePicker summaries={summaries} error={error} onReview={startReview} />
+        </div>
+        {/* Only the open tab is mounted: its screens listen to the keyboard and the back button. */}
+        {view.kind === 'home' && tab === 'openings' && <Openings onFullScreen={onFullScreen} reset={reset} />}
+        {view.kind === 'home' && tab === 'puzzles' && <Puzzles onFullScreen={onFullScreen} reset={reset} />}
       </div>
 
       {view.kind === 'analyzing' && <Analyzing view={view} depth={depth} onCancel={cancel} />}
